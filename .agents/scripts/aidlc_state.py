@@ -1,3 +1,6 @@
+import contextlib
+import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -8,7 +11,7 @@ from pathlib import Path
 MAX_FAILURES = 3
 SPEC_KEYS = (
     "COMPLEXITY", "RISK", "VISUAL_REVIEW", "MAX_NET_LINES",
-    "IMPLEMENT_AGENT", "IMPLEMENT_EFFORT", "AUDIT_AGENT", "AUDIT_EFFORT",
+    "IMPLEMENT_AGENT", "IMPLEMENT_EFFORT", "AUDIT_AGENT", "AUDIT_EFFORT", "VERIFY_CMD",
 )
 DISPATCHER_KEYS = ("BASE_SHA", "LAST_IMPL_PROVIDER", "ATTEMPT", "FAILURES", "TIER", "STATUS")
 TAG_LINE = re.compile(rf"^\s*({'|'.join(SPEC_KEYS + DISPATCHER_KEYS)})\s*:", re.MULTILINE | re.IGNORECASE)
@@ -54,3 +57,35 @@ def handoff_tamper(live_text: str, frozen_spec: str) -> list[str]:
     keys = sorted({m.group(1).upper() for m in TAG_LINE.finditer(appended)})
     errors += [f"[HANDOFF TAMPER] '{k}:' written into the handoff after the spec was frozen; dispatch ignores it." for k in keys]
     return errors
+
+@contextlib.contextmanager
+def usage_ledger(write: bool = True):
+    directory = state_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "usage.json"
+    with open(directory / "usage.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = json.loads(path.read_text("utf-8")) if path.exists() else {"providers": {}}
+        yield data
+        if write:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+
+def utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+def read_usage() -> dict:
+    with usage_ledger(write=False) as data:
+        return data["providers"]
+
+def record_dispatch(provider: str) -> None:
+    with usage_ledger() as data:
+        entry = data["providers"].setdefault(provider, {})
+        entry["dispatches"] = entry.get("dispatches", 0) + 1
+        entry["last_used"] = utc_now().isoformat(timespec="seconds")
+
+def mark_quota(provider: str, cooldown_minutes: float) -> None:
+    with usage_ledger() as data:
+        entry = data["providers"].setdefault(provider, {})
+        entry["quota_until"] = (utc_now() + datetime.timedelta(minutes=cooldown_minutes)).isoformat(timespec="seconds")

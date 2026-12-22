@@ -1,16 +1,29 @@
 import argparse
+import atexit
 import datetime
-import json
 import hashlib
+import json
+import os
 import re
+import shlex
 import subprocess
 import sys
 import time
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 sys.dont_write_bytecode = True
-from aidlc_state import MAX_FAILURES, load_state, parse_spec_tag, save_state, state_digest, state_path
+from aidlc_state import (
+    MAX_FAILURES,
+    load_state,
+    mark_quota,
+    parse_spec_tag,
+    read_usage,
+    record_dispatch,
+    save_state,
+    state_digest,
+    state_path,
+    utc_now,
+)
 
 ROUTING_FILE = Path(".agents/routing.json")
 ORCA_CONFIG_FILE = Path(".orca/config.json")
@@ -36,31 +49,57 @@ def get_available_catalog(cfg: dict, excluded_providers: set[str]) -> list[dict]
         available.append(item)
     return available
 
-def is_deepseek_peak(cfg: dict) -> bool:
-    sched = cfg["schedule"]
-    now = datetime.datetime.now(ZoneInfo(sched.get("peak_timezone", "UTC")))
-    if now.weekday() not in sched.get("peak_weekdays", [0, 1, 2, 3, 4]):
-        return False
-    return any(s <= now.hour < e for s, e in sched.get("peak_windows_utc", [[1, 4], [6, 10]]))
+def provider_groups(cfg: dict) -> list[list[str]]:
+    groups = cfg.get("provider_groups") or {
+        "subscription": cfg.get("schedule", {}).get("subscription_providers", []),
+        "payg": cfg.get("schedule", {}).get("payg_providers", []),
+    }
+    ordered = [list(groups.get("subscription", [])), list(groups.get("payg", []))]
+    known = set(ordered[0]) | set(ordered[1])
+    others = sorted({c["provider"] for c in cfg["catalog"]} - known)
+    return ordered + ([others] if others else [])
+
+def cooling_down(usage: dict, provider: str) -> bool:
+    until = usage.get(provider, {}).get("quota_until")
+    return bool(until) and until > utc_now().isoformat(timespec="seconds")
 
 def pick_best_candidate(
     candidates: list[dict],
     target_tier: int,
-    preferred_providers: list[str],
+    groups: list[list[str]],
+    usage: dict,
     exclude_provider: str | None = None,
 ) -> dict:
-    pool = [c for c in candidates if c["provider"] != exclude_provider] or candidates
-    available_tiers = sorted({c["tier"] for c in pool})
-    chosen_tier = min(
-        available_tiers,
-        key=lambda t: (0 if t == target_tier else (1 if t > target_tier else 2), abs(t - target_tier)),
-    )
-    tier_pool = [c for c in pool if c["tier"] == chosen_tier]
+    order = [p for group in groups for p in group]
 
-    def score(item: dict) -> int:
-        return preferred_providers.index(item["provider"]) if item["provider"] in preferred_providers else 99
+    def choose(pool: list[dict]) -> dict:
+        available_tiers = sorted({c["tier"] for c in pool})
+        chosen_tier = min(
+            available_tiers,
+            key=lambda t: (0 if t == target_tier else (1 if t > target_tier else 2), abs(t - target_tier)),
+        )
+        tier_pool = [c for c in pool if c["tier"] == chosen_tier]
 
-    return sorted(tier_pool, key=score)[0]
+        def score(item: dict) -> tuple[int, str, int]:
+            stats = usage.get(item["provider"], {})
+            rank = order.index(item["provider"]) if item["provider"] in order else len(order)
+            return (stats.get("dispatches", 0), stats.get("last_used", ""), rank)
+
+        return min(tier_pool, key=score)
+
+    for respect_cooldown in (True, False):
+        for group in groups:
+            pool = [
+                c for c in candidates
+                if c["provider"] in group and c["provider"] != exclude_provider
+                and not (respect_cooldown and cooling_down(usage, c["provider"]))
+            ]
+            if pool:
+                if not respect_cooldown and "cooldown" not in _warned:
+                    _warned.add("cooldown")
+                    print("[Dispatch] WARNING: every usable provider is cooling down after a quota hit; trying anyway.", file=sys.stderr)
+                return choose(pool)
+    return choose(candidates)
 
 def run_gate(handoff_path: Path) -> tuple[bool, str]:
     res = subprocess.run(
@@ -209,16 +248,17 @@ def run_with_fallback(
     base_sha = state["base_sha"]
     failures = state.get("failures", 0)
     excluded_providers: set[str] = set()
-    sub_providers = cfg["schedule"]["subscription_providers"]
-    payg_providers = cfg["schedule"]["payg_providers"]
-    preferred = (sub_providers + payg_providers) if (role == "audit" or is_deepseek_peak(cfg)) else (payg_providers + sub_providers)
+    groups = provider_groups(cfg)
+    cooldown_minutes = float(cfg.get("quota_cooldown_minutes", 60))
     timeout_s = float(cfg.get("worker_timeout_minutes", 60)) * 60
     poll_s = float(cfg.get("worker_poll_seconds", 15))
+    verify_timeout_s = float(cfg.get("verify_timeout_minutes", 20)) * 60
     ticket = handoff_path.stem.replace("handoff_", "")
-    max_attempts = 4
+    max_attempts = max(4, len({c["provider"] for c in cfg["catalog"]}))
 
     for attempt in range(max_attempts):
         candidates = get_available_catalog(cfg, excluded_providers)
+        usage = read_usage()
         if not candidates:
             print("ERROR: All enabled providers exhausted or rate-limited.", file=sys.stderr)
             sys.exit(2 if excluded_providers else 1)
@@ -231,7 +271,7 @@ def run_with_fallback(
             if failures:
                 effort = "medium" if effort == "low" else "high"
 
-            chosen = pick_best_candidate(candidates, target_tier, preferred)
+            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=(state.get("last_impl_provider") or None) if failures else None)
             agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "IMPLEMENT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
@@ -255,7 +295,7 @@ def run_with_fallback(
             target_tier = 1 if risk == "HIGH" else 2
             effort = "high" if risk == "HIGH" else "medium"
 
-            chosen = pick_best_candidate(candidates, target_tier, preferred, exclude_provider=last_impl or None)
+            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=last_impl or None)
             agent = override_agent or parse_spec_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "AUDIT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
@@ -295,10 +335,12 @@ def run_with_fallback(
             if any(tok in combined for tok in QUOTA_TOKENS) and not override_agent:
                 print(f"[Dispatch] Provider '{provider}' hit quota/rate limit. Auto-falling back...", file=sys.stderr)
                 excluded_providers.add(provider)
+                mark_quota(provider, cooldown_minutes)
                 continue
             print(start_res.stderr or start_res.stdout, file=sys.stderr)
             sys.exit(1)
 
+        record_dispatch(provider)
         state["history"].append({"event": "start", "role": role, "agent": agent, "provider": provider,
                                  "tier": chosen["tier"], "effort": effort, "at": now_iso()})
         if role == "implement":
@@ -325,6 +367,7 @@ def run_with_fallback(
             if any(tok in output for tok in QUOTA_TOKENS) and not override_agent:
                 print(f"[Dispatch] Worker on '{provider}' stopped on quota/rate limit. Auto-falling back...", file=sys.stderr)
                 excluded_providers.add(provider)
+                mark_quota(provider, cooldown_minutes)
                 continue
             print(
                 f"ERROR: Worker finished without appending {heading}. "
@@ -339,6 +382,11 @@ def run_with_fallback(
                 print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
                 append_to_handoff(handoff_path, f"\n## GATE FEEDBACK (failed attempt {failures + 1})\n```\n{gate_err.strip()}\n```\n")
                 record_failure(handoff_path, state, "gate", 3)
+            verified, verify_err = run_verification(spec, verify_timeout_s)
+            if not verified:
+                print("[Dispatch] The gate passed but the Verification Command FAILED when run by dispatch.", file=sys.stderr)
+                append_to_handoff(handoff_path, f"\n## VERIFY FEEDBACK (failed attempt {failures + 1})\n```\n{verify_err.strip()}\n```\n")
+                record_failure(handoff_path, state, "verify", 3)
             return
 
         if worktree_fingerprint() != snapshot:
@@ -358,6 +406,75 @@ def run_with_fallback(
     print(f"ERROR: Gave up after {max_attempts} attempts; every try hit quota or rate limits.", file=sys.stderr)
     sys.exit(2)
 
+def verify_commands(spec: str) -> list[str]:
+    return [m.strip() for m in re.findall(r"^\s*VERIFY_CMD:\s*(.+?)\s*$", spec, flags=re.MULTILINE)]
+
+def run_verification(spec: str, timeout_s: float) -> tuple[bool, str]:
+    for command in verify_commands(spec):
+        print(f"[Dispatch] Verification: {command}")
+        try:
+            res = subprocess.run(shlex.split(command), capture_output=True, text=True, timeout=timeout_s)
+        except FileNotFoundError as err:
+            return False, f"$ {command}\n{err}"
+        except subprocess.TimeoutExpired:
+            return False, f"$ {command}\nTimed out after {timeout_s / 60:g} min."
+        if res.returncode != 0:
+            tail = "\n".join((res.stdout + res.stderr).strip().splitlines()[-60:])
+            return False, f"$ {command}\nexit {res.returncode}\n{tail}"
+    return True, ""
+
+def dirty_paths() -> list[str]:
+    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True).stdout
+    return [line[3:] for line in out.splitlines() if line.strip()]
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+def acquire_worktree_lock(handoff_path: Path, role: str, max_age_s: float) -> None:
+    git_dir = Path(subprocess.check_output(["git", "rev-parse", "--git-dir"], text=True).strip()).resolve()
+    path = git_dir / "aidlc-dispatch.lock"
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                info = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            age = time.time() - float(info.get("started", 0))
+            if pid_alive(int(info.get("pid", 0))) and age < max_age_s:
+                print(
+                    f"ERROR: Another dispatch (pid {info.get('pid')}, {info.get('role')} {info.get('handoff')}) is running in this "
+                    f"worktree. Wait for it, or use a separate worktree per Lead. Lock: {path}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            print(f"[Dispatch] Removing stale lock {path}.", file=sys.stderr)
+            path.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"pid": os.getpid(), "started": time.time(), "role": role, "handoff": str(handoff_path)}, fh)
+
+        def release() -> None:
+            try:
+                if json.loads(path.read_text("utf-8")).get("pid") == os.getpid():
+                    path.unlink()
+            except (OSError, ValueError):
+                pass
+
+        atexit.register(release)
+        return
+    print(f"ERROR: Could not take the dispatch lock {path}.", file=sys.stderr)
+    sys.exit(1)
+
 def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool) -> dict:
     if not handoff_path.exists():
         print(f"ERROR: Handoff '{handoff_path}' not found.", file=sys.stderr)
@@ -367,6 +484,17 @@ def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool
     if state is None:
         if role != "implement":
             print("ERROR: No dispatcher state for this ticket. Run the implement role first.", file=sys.stderr)
+            sys.exit(1)
+        dirty = dirty_paths()
+        if dirty:
+            print(
+                "ERROR: The worktree has uncommitted changes. BASE_SHA is HEAD, so they would count against this ticket. "
+                "Commit the previous ticket and your docs/BOARD.json updates first:\n  " + "\n  ".join(dirty[:10]),
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if not verify_commands(text):
+            print("ERROR: The handoff has no `VERIFY_CMD: <command>` line, so dispatch cannot verify the work.", file=sys.stderr)
             sys.exit(1)
         head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
         if head.returncode != 0:
@@ -392,16 +520,30 @@ def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool
 
 def main():
     parser = argparse.ArgumentParser(description="Adaptive 4-Tier Orca Worker Dispatcher")
-    parser.add_argument("--role", choices=["implement", "audit"], required=True)
+    parser.add_argument("--role", choices=["implement", "audit"])
     parser.add_argument("--handoff", required=True)
     parser.add_argument("--agent", default=None)
     parser.add_argument("--effort", default=None)
     parser.add_argument("--refresh-spec", action="store_true", help="Lead only: re-freeze the spec after editing the handoff")
     parser.add_argument("--reset", action="store_true", help="Lead only: clear the failure count and BLOCKED status")
+    parser.add_argument("--cleanup", action="store_true", help="Lead only: delete the ticket's state file once it is DONE")
     args = parser.parse_args()
 
-    cfg = load_routing()
     handoff_path = Path(args.handoff)
+    if args.cleanup:
+        path = state_path(handoff_path)
+        if path.exists():
+            path.unlink()
+            print(f"[Dispatch] Removed {path}.")
+        else:
+            print(f"[Dispatch] No state file for this ticket ({path}).")
+        return
+    if not args.role:
+        parser.error("--role is required unless --cleanup is given")
+
+    cfg = load_routing()
+    max_age_s = (float(cfg.get("worker_timeout_minutes", 60)) * 2 + float(cfg.get("verify_timeout_minutes", 20)) + 30) * 60
+    acquire_worktree_lock(handoff_path, args.role, max_age_s)
     state = prepare_state(args.role, handoff_path, args.refresh_spec, args.reset)
     run_with_fallback(cfg, args.role, handoff_path, state, args.agent, args.effort)
 

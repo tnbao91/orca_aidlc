@@ -72,34 +72,17 @@
       "tier": 4
     }
   ],
-  "schedule": {
-    "peak_timezone": "UTC",
-    "peak_weekdays": [
-      0,
-      1,
-      2,
-      3,
-      4
-    ],
-    "peak_windows_utc": [
-      [
-        1,
-        4
-      ],
-      [
-        6,
-        10
-      ]
-    ],
-    "subscription_providers": [
+  "provider_groups": {
+    "subscription": [
       "google",
       "anthropic",
       "openai"
     ],
-    "payg_providers": [
+    "payg": [
       "deepseek"
     ]
   },
+  "quota_cooldown_minutes": 60,
   "complexity_map": {
     "LOW": {
       "target_tier": 4,
