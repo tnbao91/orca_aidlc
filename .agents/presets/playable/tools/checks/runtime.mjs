@@ -9,6 +9,7 @@ const INSTRUMENT = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.m
 const ORIGIN = 'https://playable.gate';
 const STORE_URL = /^https:\/\/(apps\.apple\.com|itunes\.apple\.com|play\.google\.com)\//;
 const CTA_ROLES = new Set(['cta', 'download']);
+const DELAYED_CTA_WINDOW_MS = 1500;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function hostOf(network) {
@@ -169,7 +170,7 @@ async function expectResumed(page, out, label, how) {
 async function tapCta(page, touch, out, label, network, rect, what) {
     await clearCta(page);
     await tap(page, touch, Math.round(rect.x + rect.w / 2), Math.round(rect.y + rect.h / 2));
-    await sleep(250);
+    await sleep(DELAYED_CTA_WINDOW_MS);
     const s = await state(page);
     const expected = NETWORKS[network].cta;
     if (s.cta.length !== 1) {
