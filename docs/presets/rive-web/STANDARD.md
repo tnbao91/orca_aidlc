@@ -84,7 +84,7 @@ A change that needs both is two tickets, scene first, so the app always builds a
 
 ### R8. Load time and frame rate
 
-- **Budget:** the first Rive scene renders within 3 seconds on a mid-range phone profile (Chromium, 4x CPU slowdown, Fast 3G).
+- **Budget:** the first Rive scene renders within 3 seconds on a mid-range phone profile (Chromium, 4x CPU slowdown, Fast 4G: 9 Mbps, 165 ms). On Fast 3G the runtime's WASM alone (940 KB for canvas-lite) takes about 5 seconds to download, so 3G cannot meet any budget a Rive app can reach.
 - **Budget:** 30+ FPS on that profile while the scene animates.
 - **File size:** each `.riv` warns above 500 KB and fails above 2 MB.
 
