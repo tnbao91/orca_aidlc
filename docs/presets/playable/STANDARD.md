@@ -114,12 +114,13 @@ The bundle is built with tree-shaking and minification (esbuild or equivalent), 
 | --- | --- |
 | AppLovin, Unity Ads, Liftoff | `mraid.open(storeUrl)`, with `storeUrl` chosen from the user agent (Android: Google Play; anything else: App Store) |
 | Meta, Moloco | `FbPlayableAd.onCTAClick()` with no arguments |
-| Mintegral | `window.install()`. The CTA button stays visible for the whole playable |
+| Mintegral | `window.install()`, from two buttons: a small persistent download button (R7a) and the end screen's CTA |
 | Google | `ExitApi.exit()` |
 | TikTok | `window.openAppStore()` |
 
+- **R7a. Mintegral persistent download button:** Mintegral's test guide lists under its mandatory items: "需要一个 CTA按钮 从始至终贯穿这个试玩素材" ("A CTA button must remain visible throughout the entire playable"). Its sample shows a small Download button in a side panel next to the gameplay, under the app icon, not a full end card. So the Mintegral adapter adds a small download button that stays on screen, inside the safe zone, from the first frame to the end. Other networks do not get it.
 - **Check (static):** The game code must not contain `window.open`, `location.href`, `location.assign`, `location.replace`, `top.location`, a navigating `<a href>`, or `<form action>`. Store URLs may appear only in the MRAID adapters. Any hit fails.
-- **Check (runtime):** Each adapter's mock records CTA calls. Exactly the mapped call is made when the CTA is tapped. For Mintegral, the CTA's rect is present in `uiRects()` in every sampled frame.
+- **Check (runtime):** Each adapter's mock records CTA calls. Exactly the mapped call is made when the CTA is tapped. For Mintegral, the persistent button's rect is present in `uiRects()` in every sampled frame.
 
 ### R8. No auto-redirect, no first-tap redirect
 
@@ -129,9 +130,9 @@ The store opens only from a player tap on the CTA, and only after the player has
   - With no input for 30 s, there must be 0 CTA calls.
   - Tapping the CTA's area as the very first input must make 0 CTA calls.
   - Taps spread over the gameplay area before the CTA shows must make 0 CTA calls.
-  - After one gameplay interaction, a tap on the CTA must make exactly 1 call.
+  - After one gameplay interaction, a tap on the CTA must make exactly 1 call, made during that tap, not after a delay. Mintegral blocks a redirect that fires some seconds after a button tap.
 
-  On Mintegral the CTA is on screen from the start (R7), so the first-tap rule means a tap on it before any gameplay does nothing. Whether Mintegral's test tool accepts that is open question 1 in section 6.
+  On Mintegral the persistent download button (R7a) is on screen from the start, so the first-tap rule means a tap on it before any gameplay does nothing. Whether Mintegral's test tool accepts that is open question 1 in section 6.
 
 ### R9. Responsive, safe-area layout
 
@@ -186,9 +187,11 @@ The ad runs on Android 5+ WebView and iOS 13+ Safari WebView, which is Unity's s
 
 An end card, a tutorial hand, a fail/retry loop and a timer are added only when the ticket asks for them. When present:
 
-- the end card shows the CTA, with an animation that draws the eye to it (Mintegral requires this on win and lose screens);
+- the end card shows the CTA, with an animation that draws the eye to it;
 - Mintegral's `gameEnd()` is called when it appears;
 - a timer starts only after the first interaction (AppLovin).
+
+For Mintegral the end screen is not optional: its guide requires a win or lose screen with a store button that calls `window.install()` and has an effect that prompts the tap. The Mintegral adapter fails the gate if the ticket has no end card.
 
 ## 3. Per-network requirements
 
@@ -201,7 +204,7 @@ Source key: **O** = official network documentation or the network's own test gui
 | Liftoff | Single HTML (a ZIP with one folder is also accepted) | HTML 5 MB | MRAID: check `getState()`, wait for `ready`, then check `mraid.viewable` at once; `viewableChange` registered once | `mraid.open()` (or `window.Liftoff.open()` inside `Liftoff.ready`) | No `window.location`; no `<iframe>`; no close button; top 50x50 px corners may be covered; audio only after interaction; no external destination without a deliberate tap; responsive. Playables need account-manager approval on Liftoff Direct | O |
 | Meta | Single HTML, or ZIP (≤ 100 files, `index.html` ≤ 2 MB) | HTML 2 MB; ZIP 5 MB | Not documented; start on load | `FbPlayableAd.onCTAClick()` (required, upload fails without it) | No JS redirects; App Installs objective only; lead-in video uploaded separately; passes Meta's virus scan | O (sizes, CTA, redirects); T (lead-in, placements) |
 | Moloco | Single `.html`/`.htm`, all assets as data URIs; ZIP rejected | < 5 MB | No MRAID (`mraid.js` banned); start on load | `FbPlayableAd.onCTAClick()` with no parameters | No `XMLHttpRequest`; no external references or dynamic loading; no JS redirects; portrait and landscape; works on phones, tablets, desktop | O |
-| Mintegral | ZIP; ZIP, assets folder and HTML share one name; file names use only letters, digits and underscores; every non-JS/HTML asset base64; HTML opens locally; no unused libraries or dev tools | 5 MB | Own API, no MRAID: load everything, then call `window.gameReady()`; expose global `gameStart()` and `gameClose()`, which Mintegral calls; call `window.gameEnd()` on win or lose; `window.gameRetry()` if replay exists | `window.install()`, called as `window.install && window.install()`; CTA visible for the whole playable | No own close button or loading page; no auto-redirect (after load or on a timer); no `console` overrides; portrait and landscape with free rotation; mouse input must work for the test tool; win/lose CTA animated; utf-8 charset; QA takes 3 to 5 business days | O |
+| Mintegral | ZIP; ZIP, assets folder and HTML share one name; file names use only letters, digits and underscores; every non-JS/HTML asset base64; HTML opens locally; no unused libraries or dev tools | 5 MB | Own API, no MRAID: load everything, then call `window.gameReady()`; expose global `gameStart()` and `gameClose()`, which Mintegral calls; call `window.gameEnd()` on win or lose; `window.gameRetry()` if replay exists | `window.install()`, called as `window.install && window.install()`, from a small persistent download button shown for the whole playable and from the end screen's CTA | No own close button or loading page; no auto-redirect (after load or on a timer); no `console` overrides; portrait and landscape with free rotation; mouse input must work for the test tool; end screen with an animated CTA is required; utf-8 charset; QA takes 3 to 5 business days | O |
 | Google Ads | ZIP, ≤ 512 files, `index.html` with `<!DOCTYPE html>`, `<html>`, `<body>`, explicit end tags | 5 MB | Start on load | `ExitApi.exit()` with `exitapi.js` in `<head>` (otherwise Google adds its own Install button) | `<meta name="ad.orientation" content="portrait,landscape">`; external references blocked except Google-hosted fonts/libraries; no sound before interaction; UTF-8 | O |
 | TikTok | ZIP with top-level `index.html` and `config.json` | 5 MB (compressed) | Start on load | `window.openAppStore()` | TikTok playable SDK `<script>` at the bottom of `<body>` before game JS; `config.json` with `"Playable_orientation"` (0 both, 1 portrait, 2 landscape; TikTok's own example has a trailing comma, so emit strict JSON); no MRAID; no dynamic external loading, JS redirects or HTTP requests other than the SDK | O |
 
@@ -227,7 +230,7 @@ OPTIONAL: endcard,tutorial,retry,timer
 
 ## 6. Open questions
 
-1. **Mintegral CTA on first tap:** Mintegral wants the CTA visible from the start, and R8 says the first tap never opens the store. Proposal: keep R8 for every network, and confirm with Mintegral's test tool on the first real build that a CTA which ignores a tap made before any gameplay passes review. If it does not pass, Mintegral gets an exception to R8.
+1. **Mintegral persistent button on first tap:** Mintegral wants a small download button visible from the start (R7a), and R8 says the first tap never opens the store. Proposal: keep R8 for every network, and confirm with Mintegral's test tool on the first real build that a button which ignores a tap made before any gameplay passes review. If it does not pass, Mintegral gets an exception to R8.
 
 ## 7. Sources
 
@@ -236,7 +239,7 @@ OPTIONAL: endcard,tutorial,retry,timer
 - Liftoff: [HTML Ads Integration](https://support.accelerate.liftoff.io/hc/en-us/articles/52724569196699-HTML-Ads-Integration), [Creative Guidelines](https://support.accelerate.liftoff.io/hc/en-us/articles/52123097625499-Creative-Guidelines), [Creative Asset Requirements](https://support.vungle.com/hc/en-us/articles/360057064312)
 - Meta: [Playable Ads for Mobile Apps](https://developers.facebook.com/docs/app-ads/formats/playable-ad); third-party summary: [Admiral Media, Meta](https://admiral.media/playable-ads/meta/)
 - Moloco: [Playable and Interactive End Card creative guide](https://help.moloco.com/hc/articles/24124525963799)
-- Mintegral: [Mindworks playable testing guideline](https://www.playturbo.com/review/doc) (Mintegral's test tool guide, checked 2026-12-22), [Playable ad guide (links only)](https://helpcenter.mintegral.com/en/docs/playable-ad-guide)
+- Mintegral: [Mindworks playable testing guideline](https://www.playturbo.com/review/doc) (Mintegral's test tool guide, English and Simplified Chinese versions, checked 2026-12-22; where they differ, the stricter one is used), [Playable ad guide (links only)](https://helpcenter.mintegral.com/en/docs/playable-ad-guide)
 - Google Ads: [About HTML5 for App campaigns](https://support.google.com/google-ads/answer/7584219)
 - TikTok: [About TikTok Playable ads](https://ads.tiktok.com/help/article/playable-ads)
 - ironSource status: [Segwise, playable specs by network](https://segwise.ai/blog/playable-ad-specs-by-network)
