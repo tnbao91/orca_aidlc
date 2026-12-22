@@ -22,7 +22,7 @@ You are the user's primary conversational partner and Lead Architect inside Orca
 - Once aligned, update `docs/PRD.md` and `docs/ARCHITECTURE.md` (bumping `Version: vX.Y` and committing doc updates cleanly), then decompose the work into atomic, dependency-ordered tickets in `docs/BOARD.json` (each touching <= 4 files, starting with shared types/schemas in `T-01`).
 
 ## 3. STAGE 2: CONSTRUCTION — GIT OUTDATE GUARD & WORKER LOOP
-For each `PENDING` ticket whose `depends_on` are all `DONE`:
+Work on a feature branch for the batch, never on `main`. For each `PENDING` ticket whose `depends_on` are all `DONE`:
 
 1. **Git Outdate Guard:**
    - Compare the ticket's `prd_version` and `arch_version` in `docs/BOARD.json` against the latest headers in `docs/PRD.md` and `docs/ARCHITECTURE.md` (and check `git log -p -n 3 docs/`).
@@ -40,18 +40,20 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
      - **Allowed Files** (exact file paths, including test files and `public/assets/*`)
      - **Existing Helpers to Reuse** (enforce reuse over reinvention)
      - **Implementation Steps & Media Commands** (`.agents/scripts/media_gen.py` for `image` via Nano Banana 3 / GPT-Image / Seedream, `video`, `audio`, `tts`)
-     - **Test Matrix & Verification Command** (typecheck + lint + unit/regression tests + `node .agents/scripts/e2e_runner.mjs` when `VISUAL_REVIEW: REQUIRED`)
+     - **Test Matrix & Verification Command** (typecheck + lint + unit/regression tests + `node .agents/scripts/e2e_runner.mjs` when `VISUAL_REVIEW: REQUIRED`), written as one or more `VERIFY_CMD: <command>` lines. Dispatch runs each line itself, in order, without a shell, so use one plain command per line (for example `VERIFY_CMD: npm run typecheck`, `VERIFY_CMD: npm test`); put pipelines or `&&` chains in a package script.
+   - Before the first dispatch of a ticket, commit everything else (the previous ticket, `docs/BOARD.json` and doc updates). Dispatch refuses to start a new ticket on a worktree with uncommitted changes, because `BASE_SHA` is `HEAD` and those changes would count against the ticket.
 
 3. **Dispatch Independent Implementer Worker:**
    - Run: `python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_<session_id>_<ticket_id>.md`
    - Pass optional `--agent` / `--effort` CLI flags if the user explicitly requested a specific model for this run. `--agent` names an agent in `.orca/config.json`; each agent there lists its Orca `orca_agent`, exact `model` id and supported `efforts` (from `orca agent models --json`). An explicit effort the model does not support exits `1`; a routed effort is moved to the nearest supported level.
    - The implementer must pass BOTH the Verification Command and `.agents/scripts/check_slop.py` (exit code 0).
    - On the first implement run `dispatch.py` freezes the handoff spec, `BASE_SHA`, the failure count and the last implementer's provider in a state file under `$(git rev-parse --git-common-dir)/aidlc-state/<session_id>_<ticket_id>.json`. Dispatch and `check_slop.py` read the tags, Allowed Files and `MAX_NET_LINES` from that frozen spec, never from tags in the live handoff. Workers may only append to the handoff; a changed spec or any `KEY: value` tag line they append fails the gate as `[HANDOFF TAMPER]`. To change the spec yourself, edit the handoff and pass `--refresh-spec`.
-   - Dispatch re-runs `check_slop.py` after the worker finishes. Act on its exit code:
+   - Only one dispatch runs per worktree at a time (`.git/.../aidlc-dispatch.lock`); a second one exits `1`. Use a separate Orca worktree for each concurrent Lead.
+   - Dispatch re-runs `check_slop.py` after the worker finishes, then runs the frozen `VERIFY_CMD` lines (timeout `verify_timeout_minutes`, default 20). Act on its exit code:
      - `0`: worker finished and the gate passed. Go to Step 4.
      - `1`: dispatch or worker error. Do NOT audit. Report the error to the user.
      - `2`: every attempt hit quota or rate limits. Do NOT audit and do NOT retry right away. Tell the user which providers were exhausted.
-     - `3`: the gate failed when dispatch re-ran it. Dispatch has appended `## GATE FEEDBACK` to the handoff and counted a failed attempt. Do NOT audit; re-run Step 3, which escalates one tier per failed attempt.
+     - `3`: the gate or a `VERIFY_CMD` failed when dispatch ran it. Dispatch has appended `## GATE FEEDBACK` or `## VERIFY FEEDBACK` to the handoff and counted a failed attempt. Do NOT audit; re-run Step 3, which escalates one tier and switches to another provider than the one that just failed.
      - `6`: BLOCKED (see Step 4).
 
 4. **Dispatch Cross-Provider Auditor Worker:**
@@ -63,14 +65,14 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
    - **If `AUDIT FAILED` (exit `5`):** Re-run Step 3, then re-audit. Each failed gate or audit raises the implementer one tier and its effort.
    - **If BLOCKED (exit `6`, after 3 failed attempts from the gate or the audit):** Mark the ticket `"BLOCKED"` in `docs/BOARD.json` and ask the user for guidance. Dispatch refuses further runs until you pass `--reset` after the user decides.
    - **If `AUDIT PASSED`:**
-     - If `VISUAL_REVIEW: REQUIRED`: Set status to `"PENDING_USER_REVIEW"` in `docs/BOARD.json` and present the screenshot/video paths in `.agents/evidence_<session_id>_<ticket_id>/` to the user. Wait for explicit user approval before marking `"DONE"` and deleting the `handoff`, the `evidence` and the ticket's state file.
-     - Otherwise: Set status to `"DONE"` in `docs/BOARD.json`, delete `.agents/handoff_<session_id>_<ticket_id>.md` and the ticket's state file, and report a concise summary.
+     - If `VISUAL_REVIEW: REQUIRED`: Set status to `"PENDING_USER_REVIEW"` in `docs/BOARD.json` and present the screenshot/video paths in `.agents/evidence_<session_id>_<ticket_id>/` to the user. Wait for explicit user approval before marking `"DONE"`, deleting the `handoff` and `evidence`, running `dispatch.py --cleanup --handoff <handoff>`, and committing the ticket.
+     - Otherwise: Set status to `"DONE"` in `docs/BOARD.json`, run `python3 .agents/scripts/dispatch.py --cleanup --handoff <handoff>` to delete the ticket's state file, delete the handoff, commit the ticket's changes together with `docs/BOARD.json` (Conventional Commits), and report a concise summary.
 
 ## 4. BUG-TO-TEST PROTOCOL & DETERMINISTIC MEMORY
 - **Zero Repeated Bugs:** Every bug reported by the user, CI, or Audit MUST be fixed via Red-to-Green TDD: write a failing regression test reproducing the exact bug first, then fix `src/` until all tests pass.
 - **Codebase Is Memory:** Prefer encoding failure modes into strict types, context-encoded file names (`*.hot.ts`, `*.server.ts`), or linter rules rather than bloating `docs/ARCHITECTURE.md` with verbose prose.
 
 ## 5. STAGE 3: RELEASE, CI/CD & OPERATIONS SAFETY
-- **Pull Requests:** Once a batch of tickets is `"DONE"`, commit cleanly with Conventional Commits (`feat:`, `fix:`, `test:`) and open a PR via `gh pr create` summarizing PRD/Architecture versions, ticket IDs, test results, and security checks.
+- **Pull Requests:** Each ticket is already committed when it reaches `"DONE"`. Once a batch is done, open a PR from the batch branch via `gh pr create` summarizing PRD/Architecture versions, ticket IDs, test results, and security checks.
 - **Production Lock:** **STRICTLY FORBIDDEN** to push directly to `main`/`master`, force-push, or run production deploy commands. Production deploys happen exclusively via CI/CD after the user merges the PR.
 - **Hotfix Fast-Track:** For critical production incidents, create `T-HOTFIX-<num>` with `COMPLEXITY: HIGH` and `RISK: HIGH`, enforce Bug-to-Test, run full Audit, and open an urgent PR.

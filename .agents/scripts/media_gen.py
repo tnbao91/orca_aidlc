@@ -6,12 +6,31 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
+
 import requests
 
 BYTEPLUS_KEY = os.environ.get("BYTEPLUS_API_KEY")
-BASE_URL = "https://bytepluses.com"
+DEFAULT_BASE_URL = "https://ark.ap-southeast.bytepluses.com/api/v3"
+DEFAULT_ALLOWED_HOSTS = {"ark.ap-southeast.bytepluses.com"}
+
+def byteplus_base_url() -> str:
+    base = os.environ.get("BYTEPLUS_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
+    allowed = DEFAULT_ALLOWED_HOSTS | {
+        h.strip().lower() for h in os.environ.get("BYTEPLUS_ALLOWED_HOSTS", "").split(",") if h.strip()
+    }
+    parsed = urllib.parse.urlsplit(base)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in allowed or parsed.username or parsed.password:
+        print(
+            f"ERROR: Refusing to send BYTEPLUS_API_KEY to '{base}'. It must be https and its host must be one of: "
+            f"{', '.join(sorted(allowed))} (extend with BYTEPLUS_ALLOWED_HOSTS).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return base
 
 MODELS = {
     "image": "seedream-5-5-261115",
@@ -76,7 +95,7 @@ def generate_image_byteplus(prompt: str, output_path: Path, size: str = "2048x20
     if ref_image:
         payload["image"] = resolve_media_input(ref_image)
 
-    resp = requests.post(f"{BASE_URL}/images/generations", headers=headers, json=payload, timeout=120)
+    resp = requests.post(f"{byteplus_base_url()}/images/generations", headers=headers, json=payload, timeout=120)
     resp.raise_for_status()
     save_from_url(resp.json()["data"][0]["url"], output_path)
 
@@ -110,7 +129,7 @@ def poll_async_task(task_id: str, asset_key: str, output_path: Path, label: str)
     print(f"INFO: {label} task submitted (ID: {task_id}). Polling...")
     for _ in range(90):
         time.sleep(5)
-        poll = requests.get(f"{BASE_URL}/contents/generations/tasks/{task_id}", headers=headers, timeout=30)
+        poll = requests.get(f"{byteplus_base_url()}/contents/generations/tasks/{task_id}", headers=headers, timeout=30)
         poll.raise_for_status()
         status_data = poll.json()
         status = status_data.get("status")
@@ -138,7 +157,7 @@ def generate_video(prompt: str, output_path: Path, duration: int = 5, ref_image:
         content.append({"type": "image_url", "image_url": {"url": resolve_media_input(ref_image)}})
 
     create_resp = requests.post(
-        f"{BASE_URL}/contents/generations/tasks",
+        f"{byteplus_base_url()}/contents/generations/tasks",
         headers=headers,
         json={"model": MODELS["video"], "content": content},
         timeout=60,
@@ -166,7 +185,7 @@ def generate_audio(
         content.append({"type": "audio_url", "audio_url": {"url": resolve_media_input(ref_audio)}})
 
     create_resp = requests.post(
-        f"{BASE_URL}/contents/generations/tasks",
+        f"{byteplus_base_url()}/contents/generations/tasks",
         headers=headers,
         json={"model": MODELS["audio"], "content": content},
         timeout=60,
@@ -184,7 +203,7 @@ def generate_tts(text: str, output_path: Path, voice: str = "en_female_aria_emo"
         "speed": speed,
         "response_format": output_path.suffix.lstrip(".") or "mp3",
     }
-    resp = requests.post(f"{BASE_URL}/audio/speech", headers=headers, json=payload, timeout=60)
+    resp = requests.post(f"{byteplus_base_url()}/audio/speech", headers=headers, json=payload, timeout=60)
     resp.raise_for_status()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)

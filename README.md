@@ -32,27 +32,29 @@ flowchart TD
     DI -->|waits: worker_done or report| DI
     DI -->|re-runs| G{check_slop.py<br/>hard gate}
     G -->|fail: GATE FEEDBACK, exit 3| L
-    G -->|pass, exit 0| L
+    G -->|pass| V{VERIFY_CMD<br/>run by dispatch}
+    V -->|fail: VERIFY FEEDBACK, exit 3| L
+    V -->|pass, exit 0| L
     L -->|dispatch.py --role audit| DA[dispatch.py]
     DA -->|other provider than implementer| A[Auditor worker]
     A -->|appends AUDIT VERDICT| H
     DA -->|AUDIT FAILED, exit 5| L
     DA -->|AUDIT PASSED, exit 0| L
     L -->|3 failures: exit 6 BLOCKED| U
-    L -->|batch DONE: commit, gh pr create| PR[Pull request + CI]
+    L -->|ticket DONE: commit; batch done: gh pr create| PR[Pull request + CI]
     PR -->|you merge| M[main]
 ```
 
 The flow, step by step:
 
 1. **Inception.** You describe a feature. The Lead asks clarifying questions, updates `docs/PRD.md` and `docs/ARCHITECTURE.md` (bumping `Version: vX.Y`), then splits the work into small, dependency-ordered tickets in `docs/BOARD.json`.
-2. **Handoff.** For each ready ticket the Lead writes `.agents/handoff_<session>_<ticket>.md` with `COMPLEXITY`, `RISK`, `VISUAL_REVIEW`, `MAX_NET_LINES`, optional agent/effort overrides, the **Allowed Files**, the steps and the verification command.
-3. **Implement.** `dispatch.py --role implement` freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the shared usage ledger (subscriptions first, least-used provider first), and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
+2. **Handoff.** For each ready ticket the Lead writes `.agents/handoff_<session>_<ticket>.md` with `COMPLEXITY`, `RISK`, `VISUAL_REVIEW`, `MAX_NET_LINES`, optional agent/effort overrides, the **Allowed Files**, the steps and one or more `VERIFY_CMD:` lines.
+3. **Implement.** `dispatch.py --role implement` refuses to start a new ticket on a worktree with uncommitted changes, then freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the shared usage ledger (subscriptions first, least-used provider first), and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
 4. **Wait.** Dispatch waits until the worker appends `## IMPLEMENTATION REPORT` to the handoff or Orca posts `worker_done` for that dispatch. A worker that ends without a report is read with `worker-read`. A quota stop puts that provider on cooldown and falls back to the next one. Anything else, or a timeout, exits `1`, and a timed-out worker is stopped.
-5. **Gate.** Dispatch re-runs `check_slop.py --require-state`. A failure appends `## GATE FEEDBACK` to the handoff and counts as one failed attempt.
+5. **Gate and verification.** Dispatch re-runs `check_slop.py --require-state`, then runs the frozen `VERIFY_CMD` commands itself (no shell, with a timeout). A failure appends `## GATE FEEDBACK` or `## VERIFY FEEDBACK` to the handoff and counts as one failed attempt.
 6. **Audit.** `dispatch.py --role audit` starts an auditor from a different provider in the same worktree, so it sees the uncommitted diff. It must append `## AUDIT VERDICT` whose first line is `AUDIT PASSED` or `AUDIT FAILED`. If the auditor changes any file, its verdict is rejected.
-7. **Escalation.** Each failed gate or audit raises the next implementer one tier and its effort. After 3 failures the ticket is `BLOCKED` and dispatch refuses to run until the Lead passes `--reset` after asking you.
-8. **Release.** Passed tickets become `DONE`, or `PENDING_USER_REVIEW` when visual evidence needs your approval. The Lead commits with Conventional Commits and opens a PR. CI checks it, and only you merge.
+7. **Escalation.** Each failed gate, verification or audit raises the next implementer one tier and its effort, and moves it to a different provider than the one that just failed. After 3 failures the ticket is `BLOCKED` and dispatch refuses to run until the Lead passes `--reset` after asking you.
+8. **Release.** Passed tickets become `DONE`, or `PENDING_USER_REVIEW` when visual evidence needs your approval. The Lead deletes the ticket's state with `--cleanup` and commits the ticket on the batch branch. When the batch is done it opens a PR. CI checks it, and only you merge.
 
 ## Requirements
 
@@ -65,7 +67,7 @@ The flow, step by step:
 | Python `requests` | `media_gen.py` only |
 | Node.js and `playwright` | `e2e_runner.mjs`, for `VISUAL_REVIEW: REQUIRED` tickets |
 | GitHub CLI `gh` | The Lead opens PRs with `gh pr create` |
-| `BYTEPLUS_API_KEY` (optional) | `media_gen.py` video, audio, TTS and image fallback |
+| `BYTEPLUS_API_KEY` (optional) | `media_gen.py` video, audio, TTS and image fallback (see Security notes for `BYTEPLUS_BASE_URL`) |
 
 ## Setup
 
@@ -103,6 +105,7 @@ Runtime files, all outside version control:
 - `.agents/handoff_<session>_<ticket>.md`: the spec plus worker reports (gitignored).
 - `.agents/evidence_<session>_<ticket>/`: screenshots and video (gitignored).
 - `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `history`.
+- `$(git rev-parse --git-dir)/aidlc-dispatch.lock`: held while a dispatch runs in this worktree; a stale lock (dead process or too old) is removed automatically.
 - `$(git rev-parse --git-common-dir)/aidlc-state/usage.json`: per-provider dispatch count, last use and quota cooldown, shared by all tickets and worktrees (guarded by `usage.lock`).
 
 ## Running a ticket
@@ -110,7 +113,7 @@ Runtime files, all outside version control:
 The Lead does this, following `AGENTS.md`. To run it by hand from the Lead's Orca terminal:
 
 ```bash
-git status                       # commit or stash first: BASE_SHA is HEAD (see Known limits)
+git status                       # must be clean: dispatch refuses a new ticket on uncommitted changes
 python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_s_9f3a2c_T-01.md
 python3 .agents/scripts/dispatch.py --role audit     --handoff .agents/handoff_s_9f3a2c_T-01.md
 ```
@@ -123,6 +126,14 @@ Useful flags:
 | `--effort <level>` | Use this effort; exits `1` if the model does not support it |
 | `--refresh-spec` | Re-freeze the spec after the Lead edits the handoff (for example a `## SPEC DELTA`) |
 | `--reset` | Clear the failure count and `BLOCKED` status after you decide how to continue |
+| `--cleanup` | Delete the ticket's state file once it is `DONE` (no `--role` needed) |
+
+A handoff needs at least one verification line. Each line is one plain command, run without a shell, in order:
+
+```
+VERIFY_CMD: npm run typecheck
+VERIFY_CMD: npm test
+```
 
 To check the gate yourself: `python3 .agents/scripts/check_slop.py --handoff <handoff>`.
 
@@ -143,6 +154,7 @@ How dispatch picks:
 - **Subscriptions first:** the providers in `provider_groups.subscription` (`google`, `anthropic`, `openai`) are always tried before `provider_groups.payg` (`deepseek`). DeepSeek is used only when no subscription provider can take the job.
 - **Rotation:** among the providers in a group, dispatch picks the one with the fewest dispatches in `usage.json`, then the one used longest ago, so usage goes down evenly across your subscriptions instead of one provider taking everything.
 - **Missing tier:** if no usable agent in the group sits at the target tier, the nearest weaker tier is used first, then a stronger one. A subscription agent at another tier still beats DeepSeek.
+- **Retries:** after a failed attempt, the next implementer avoids the provider that just failed whenever another one can take the job, so a CRITICAL ticket moves from carbon to astra to fable instead of retrying the same model.
 - **Quota cooldown:** a quota or rate-limit failure marks that provider for `quota_cooldown_minutes` (default 60) and dispatch retries with the next provider, up to one attempt per provider. Later tickets skip a cooling provider. If every provider is cooling down, dispatch tries them anyway and warns.
 - **Audit:** RISK HIGH targets tier 1, otherwise tier 2, with effort high or medium, using the same subscription-first rotation and never the implementer's provider while another one is usable.
 - **Effort fitting:** a routed effort the model lacks moves to the nearest supported level (for example `medium` becomes `high` on `dsh`). An explicit one exits `1`.
@@ -162,9 +174,9 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 | --- | --- | --- | --- |
 | 0 | implement | Worker reported and the gate passed | Run the audit |
 | 0 | audit | `AUDIT PASSED` | Mark `DONE` or `PENDING_USER_REVIEW` |
-| 1 | both | Dispatch or worker error, timeout, missing report, state file changed during the run, unsupported explicit effort | Report to you; do not audit |
+| 1 | both | Dispatch or worker error, timeout, missing report, state file changed during the run, unsupported explicit effort, uncommitted changes before a new ticket, no `VERIFY_CMD`, another dispatch running in this worktree | Report to you; do not audit |
 | 2 | both | Every attempt hit quota or rate limits | Tell you which providers; do not retry right away |
-| 3 | implement | Gate failed on dispatch's re-run (`## GATE FEEDBACK` appended, failure counted) | Re-run implement (it escalates) |
+| 3 | implement | Gate or `VERIFY_CMD` failed when dispatch ran it (`## GATE FEEDBACK` / `## VERIFY FEEDBACK` appended, failure counted) | Re-run implement (it escalates) |
 | 4 | audit | The auditor changed files in the worktree | Report to you; distrust the verdict |
 | 5 | audit | `AUDIT FAILED` (failure counted) | Re-run implement, then audit |
 | 6 | both | `BLOCKED` after 3 failures | Mark `BLOCKED` in `docs/BOARD.json`, ask you, then `--reset` |
@@ -182,7 +194,7 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - **Test tampering:** removed assertions in test or spec files.
 - **Bloat:** more added lines than `MAX_NET_LINES` (`public/assets/` is not counted).
 - **Visual evidence:** when `VISUAL_REVIEW: REQUIRED`, at least one screenshot and one `.webm`/`.mp4` in the evidence folder.
-- **Handoff tamper:** the frozen spec part of the handoff changed, text was added to it outside a new `##` section, or a `KEY: value` tag line (`BASE_SHA`, `AUDIT_AGENT`, `RISK`, …) was appended.
+- **Handoff tamper:** the frozen spec part of the handoff changed, text was added to it outside a new `##` section, or a `KEY: value` tag line (`BASE_SHA`, `AUDIT_AGENT`, `RISK`, `VERIFY_CMD`, …) was appended.
 
 ## Configuration
 
@@ -207,23 +219,21 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - `provider_groups`: `subscription` providers are always tried before `payg` providers.
 - `quota_cooldown_minutes`: how long a provider is skipped after a quota or rate-limit failure (default 60).
 - `complexity_map`: target tier and effort per complexity.
-- Optional keys: `worker_timeout_minutes` (default 60) and `worker_poll_seconds` (default 15).
+- Optional keys: `worker_timeout_minutes` (default 60), `worker_poll_seconds` (default 15) and `verify_timeout_minutes` (default 20, per `VERIFY_CMD`).
 
-**`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it runs ruff and pytest.
+**`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents` and `pytest` (a run with no tests collected passes). Every step can fail the PR.
 
 ## Known limits
 
-- **`BASE_SHA` is the commit at `HEAD`.** It is taken when a ticket is first dispatched. Any uncommitted change already in the worktree at that point, such as a previous ticket not yet committed or the Lead's own edits to `docs/BOARD.json`, is counted against the new ticket and fails the gate. Commit before dispatching each ticket.
 - **The state file can still be edited by a worker.** Workers have a shell in the same worktree, so a worker could edit `.git/aidlc-state/`. Dispatch notices only if the file changes while it is watching that worker.
 - **The dispatch id key is unverified.** Dispatch reads it as `dispatchId`/`dispatch_id` from `worker-start --json`, which has not been confirmed on a real run yet. Without it, dispatch still works by waiting for the handoff section, but it cannot detect `worker_done` or stop a timed-out worker.
-- **Dispatch does not re-run the verification command.** It re-runs only the gate. Tests are run by the worker and checked by the auditor and CI.
+- **`VERIFY_CMD` runs without a shell.** Pipes, `&&` and environment-variable expansion do not work in the line itself; put them in a package script.
 - **Rotation counts dispatches, not tokens.** A long ticket and a short one count the same. Two dispatches started at the same moment may both pick the same provider, because the count is recorded only after a worker starts.
-- **One Lead per worktree.** Two Lead sessions in the same worktree would mix their diffs.
-- **The Python CI steps do not block.** They end in `|| true`.
+- **One dispatch per worktree.** The lock stops a second dispatch in the same worktree. Concurrent Leads need their own worktrees, and their uncommitted work would still mix if they shared one.
 
 ## Security notes
 
 - Keep secrets in `.env` or the environment; `.env` is gitignored, and the gate rejects common key patterns in added lines.
 - Workers cannot change the gate, the routing, the docs or CI: changes under `.agents/`, `.orca/`, `docs/` and `.github/` fail the gate.
 - Branch protection on `main` is what finally keeps unreviewed code out; set it up on GitHub.
-- `media_gen.py` sends `BYTEPLUS_API_KEY` as a bearer token to the host in its `BASE_URL`; check that host before setting the key.
+- `media_gen.py` sends `BYTEPLUS_API_KEY` only over https to an allowlisted host. The default base URL is `https://ark.ap-southeast.bytepluses.com/api/v3` (BytePlus ModelArk). Override it with `BYTEPLUS_BASE_URL`; a host outside the allowlist is refused unless you add it to `BYTEPLUS_ALLOWED_HOSTS`.

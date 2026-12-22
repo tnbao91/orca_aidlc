@@ -44,6 +44,7 @@ jobs:
       - name: Install & Run Lint, Typecheck, and Tests (Python)
         if: hashFiles('requirements.txt', 'pyproject.toml') != ''
         run: |
-          pip install -r requirements.txt || true
-          ruff check . || true
-          pytest || true
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install ruff pytest
+          ruff check . --extend-exclude .agents
+          pytest || [ $? -eq 5 ]

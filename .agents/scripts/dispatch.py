@@ -1,8 +1,11 @@
 import argparse
+import atexit
 import datetime
-import json
 import hashlib
+import json
+import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -10,7 +13,15 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from aidlc_state import (
-    MAX_FAILURES, load_state, mark_quota, parse_spec_tag, read_usage, record_dispatch, save_state, state_digest, state_path,
+    MAX_FAILURES,
+    load_state,
+    mark_quota,
+    parse_spec_tag,
+    read_usage,
+    record_dispatch,
+    save_state,
+    state_digest,
+    state_path,
     utc_now,
 )
 
@@ -241,6 +252,7 @@ def run_with_fallback(
     cooldown_minutes = float(cfg.get("quota_cooldown_minutes", 60))
     timeout_s = float(cfg.get("worker_timeout_minutes", 60)) * 60
     poll_s = float(cfg.get("worker_poll_seconds", 15))
+    verify_timeout_s = float(cfg.get("verify_timeout_minutes", 20)) * 60
     ticket = handoff_path.stem.replace("handoff_", "")
     max_attempts = max(4, len({c["provider"] for c in cfg["catalog"]}))
 
@@ -259,7 +271,7 @@ def run_with_fallback(
             if failures:
                 effort = "medium" if effort == "low" else "high"
 
-            chosen = pick_best_candidate(candidates, target_tier, groups, usage)
+            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=(state.get("last_impl_provider") or None) if failures else None)
             agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "IMPLEMENT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
@@ -370,6 +382,11 @@ def run_with_fallback(
                 print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
                 append_to_handoff(handoff_path, f"\n## GATE FEEDBACK (failed attempt {failures + 1})\n```\n{gate_err.strip()}\n```\n")
                 record_failure(handoff_path, state, "gate", 3)
+            verified, verify_err = run_verification(spec, verify_timeout_s)
+            if not verified:
+                print("[Dispatch] The gate passed but the Verification Command FAILED when run by dispatch.", file=sys.stderr)
+                append_to_handoff(handoff_path, f"\n## VERIFY FEEDBACK (failed attempt {failures + 1})\n```\n{verify_err.strip()}\n```\n")
+                record_failure(handoff_path, state, "verify", 3)
             return
 
         if worktree_fingerprint() != snapshot:
@@ -389,6 +406,75 @@ def run_with_fallback(
     print(f"ERROR: Gave up after {max_attempts} attempts; every try hit quota or rate limits.", file=sys.stderr)
     sys.exit(2)
 
+def verify_commands(spec: str) -> list[str]:
+    return [m.strip() for m in re.findall(r"^\s*VERIFY_CMD:\s*(.+?)\s*$", spec, flags=re.MULTILINE)]
+
+def run_verification(spec: str, timeout_s: float) -> tuple[bool, str]:
+    for command in verify_commands(spec):
+        print(f"[Dispatch] Verification: {command}")
+        try:
+            res = subprocess.run(shlex.split(command), capture_output=True, text=True, timeout=timeout_s)
+        except FileNotFoundError as err:
+            return False, f"$ {command}\n{err}"
+        except subprocess.TimeoutExpired:
+            return False, f"$ {command}\nTimed out after {timeout_s / 60:g} min."
+        if res.returncode != 0:
+            tail = "\n".join((res.stdout + res.stderr).strip().splitlines()[-60:])
+            return False, f"$ {command}\nexit {res.returncode}\n{tail}"
+    return True, ""
+
+def dirty_paths() -> list[str]:
+    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True).stdout
+    return [line[3:] for line in out.splitlines() if line.strip()]
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+def acquire_worktree_lock(handoff_path: Path, role: str, max_age_s: float) -> None:
+    git_dir = Path(subprocess.check_output(["git", "rev-parse", "--git-dir"], text=True).strip()).resolve()
+    path = git_dir / "aidlc-dispatch.lock"
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                info = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            age = time.time() - float(info.get("started", 0))
+            if pid_alive(int(info.get("pid", 0))) and age < max_age_s:
+                print(
+                    f"ERROR: Another dispatch (pid {info.get('pid')}, {info.get('role')} {info.get('handoff')}) is running in this "
+                    f"worktree. Wait for it, or use a separate worktree per Lead. Lock: {path}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            print(f"[Dispatch] Removing stale lock {path}.", file=sys.stderr)
+            path.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"pid": os.getpid(), "started": time.time(), "role": role, "handoff": str(handoff_path)}, fh)
+
+        def release() -> None:
+            try:
+                if json.loads(path.read_text("utf-8")).get("pid") == os.getpid():
+                    path.unlink()
+            except (OSError, ValueError):
+                pass
+
+        atexit.register(release)
+        return
+    print(f"ERROR: Could not take the dispatch lock {path}.", file=sys.stderr)
+    sys.exit(1)
+
 def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool) -> dict:
     if not handoff_path.exists():
         print(f"ERROR: Handoff '{handoff_path}' not found.", file=sys.stderr)
@@ -398,6 +484,17 @@ def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool
     if state is None:
         if role != "implement":
             print("ERROR: No dispatcher state for this ticket. Run the implement role first.", file=sys.stderr)
+            sys.exit(1)
+        dirty = dirty_paths()
+        if dirty:
+            print(
+                "ERROR: The worktree has uncommitted changes. BASE_SHA is HEAD, so they would count against this ticket. "
+                "Commit the previous ticket and your docs/BOARD.json updates first:\n  " + "\n  ".join(dirty[:10]),
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if not verify_commands(text):
+            print("ERROR: The handoff has no `VERIFY_CMD: <command>` line, so dispatch cannot verify the work.", file=sys.stderr)
             sys.exit(1)
         head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
         if head.returncode != 0:
@@ -423,16 +520,30 @@ def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool
 
 def main():
     parser = argparse.ArgumentParser(description="Adaptive 4-Tier Orca Worker Dispatcher")
-    parser.add_argument("--role", choices=["implement", "audit"], required=True)
+    parser.add_argument("--role", choices=["implement", "audit"])
     parser.add_argument("--handoff", required=True)
     parser.add_argument("--agent", default=None)
     parser.add_argument("--effort", default=None)
     parser.add_argument("--refresh-spec", action="store_true", help="Lead only: re-freeze the spec after editing the handoff")
     parser.add_argument("--reset", action="store_true", help="Lead only: clear the failure count and BLOCKED status")
+    parser.add_argument("--cleanup", action="store_true", help="Lead only: delete the ticket's state file once it is DONE")
     args = parser.parse_args()
 
-    cfg = load_routing()
     handoff_path = Path(args.handoff)
+    if args.cleanup:
+        path = state_path(handoff_path)
+        if path.exists():
+            path.unlink()
+            print(f"[Dispatch] Removed {path}.")
+        else:
+            print(f"[Dispatch] No state file for this ticket ({path}).")
+        return
+    if not args.role:
+        parser.error("--role is required unless --cleanup is given")
+
+    cfg = load_routing()
+    max_age_s = (float(cfg.get("worker_timeout_minutes", 60)) * 2 + float(cfg.get("verify_timeout_minutes", 20)) + 30) * 60
+    acquire_worktree_lock(handoff_path, args.role, max_age_s)
     state = prepare_state(args.role, handoff_path, args.refresh_spec, args.reset)
     run_with_fallback(cfg, args.role, handoff_path, state, args.agent, args.effort)
 
