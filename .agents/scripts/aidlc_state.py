@@ -12,10 +12,11 @@ MAX_FAILURES = 3
 SPEC_KEYS = (
     "COMPLEXITY", "RISK", "VISUAL_REVIEW", "MAX_NET_LINES",
     "IMPLEMENT_AGENT", "IMPLEMENT_EFFORT", "AUDIT_AGENT", "AUDIT_EFFORT", "VERIFY_CMD",
-    "PRESET", "RENDER", "NETWORKS", "OPTIONAL",
 )
+PRESET_KEYS = ("PRESET", "RENDER", "NETWORKS", "OPTIONAL", "PLATFORMS", "TESTS", "BUILD", "ASSETS")
 DISPATCHER_KEYS = ("BASE_SHA", "LAST_IMPL_PROVIDER", "ATTEMPT", "FAILURES", "TIER", "STATUS")
 TAG_LINE = re.compile(rf"^\s*({'|'.join(SPEC_KEYS + DISPATCHER_KEYS)})\s*:", re.MULTILINE | re.IGNORECASE)
+PRESET_TAG_LINE = re.compile(rf"^\s*({'|'.join(PRESET_KEYS)})\s*:", re.MULTILINE)
 
 def ticket_id(handoff_path: Path) -> str:
     return Path(handoff_path).stem.replace("handoff_", "", 1)
@@ -55,7 +56,7 @@ def handoff_tamper(live_text: str, frozen_spec: str) -> list[str]:
     errors = []
     if appended.strip() and not appended.lstrip().startswith("## "):
         errors.append("[HANDOFF TAMPER] Text was added to the frozen spec section instead of a new ## section; dispatch ignores it.")
-    keys = sorted({m.group(1).upper() for m in TAG_LINE.finditer(appended)})
+    keys = sorted({m.group(1).upper() for m in TAG_LINE.finditer(appended)} | {m.group(1) for m in PRESET_TAG_LINE.finditer(appended)})
     errors += [f"[HANDOFF TAMPER] '{k}:' written into the handoff after the spec was frozen; dispatch ignores it." for k in keys]
     return errors
 

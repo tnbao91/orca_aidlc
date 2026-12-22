@@ -99,6 +99,8 @@ docs/BOARD.json              Ticket backlog
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
 .agents/presets/playable/    Playable ads preset: bridge, network adapters, build, packaging, gate
 docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
+.agents/presets/unity-mobile/  Unity mobile preset: Unity batch-mode gate and its Editor package
+docs/presets/unity-mobile/STANDARD.md  The Unity mobile standard the preset enforces
 .github/workflows/ci.yml     PR checks
 public/assets/               Generated media
 ```
@@ -118,6 +120,7 @@ A preset adds rules and a gate for one kind of work without changing the core wo
 | Preset | For | Docs |
 | --- | --- | --- |
 | `playable` | HTML5 playable ads for AppLovin, Unity Ads, Liftoff, Meta, Moloco, Mintegral, Google Ads and TikTok | [README](.agents/presets/playable/README.md), [standard](docs/presets/playable/STANDARD.md) |
+| `unity-mobile` | Unity mobile games for Android and iOS (URP), gated with the real Unity Editor in batch mode | [README](.agents/presets/unity-mobile/README.md), [standard](docs/presets/unity-mobile/STANDARD.md) |
 
 ## Running a ticket
 

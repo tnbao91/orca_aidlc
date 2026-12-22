@@ -49,9 +49,21 @@ def load_preset_rules(spec_text: str) -> tuple[dict, list[str]]:
         rules = json.loads(rules_file.read_text("utf-8"))
         banned = [(re.compile(r["pattern"]), r["message"], tuple(r.get("paths", []))) for r in rules.get("banned", [])]
         protected = tuple(rules.get("protected_config", []))
+        paired = tuple(rules.get("paired_suffixes", []))
     except (ValueError, KeyError, TypeError, re.error) as err:
         return {}, [f"[UNKNOWN PRESET] '{rules_file}' is not valid: {err}"]
-    return {"name": preset, "banned": banned, "protected": protected}, []
+    return {"name": preset, "banned": banned, "protected": protected, "paired": paired}, []
+
+def is_preset_protected(f: str, preset_protected: tuple[str, ...]) -> bool:
+    return any(f == p or (p.endswith("/") and f.startswith(p)) for p in preset_protected)
+
+def paired_allowed(f: str, allowed_files: set[str], paired: tuple[str, ...]) -> bool:
+    for suffix in paired:
+        if f.endswith(suffix):
+            base = f[: -len(suffix)]
+            if base in allowed_files or any(a.startswith(base + "/") for a in allowed_files):
+                return True
+    return False
 
 COMMENT_LINE_PATTERN = re.compile(r"^\s*(//|/\*|\*|#(?!\!|include|define|pragma))")
 
@@ -104,7 +116,7 @@ def get_changed_files(base: str, own_paths: tuple[str, ...]) -> list[str]:
 def protected_violation(f: str, allowed_files: set[str], preset_protected: tuple[str, ...] = ()) -> str | None:
     if f.startswith(PROTECTED_ALWAYS) or f in PROTECTED_FILES_ALWAYS:
         return f"[PROTECTED FILE] Workers may not modify gate, orchestration, docs or CI files: '{f}'"
-    if (PROTECTED_CONFIG.search(f) or f in preset_protected) and f not in allowed_files:
+    if (PROTECTED_CONFIG.search(f) or is_preset_protected(f, preset_protected)) and f not in allowed_files:
         return f"[PROTECTED CONFIG] Tooling/config file changed without being listed in Allowed Files: '{f}'"
     return None
 
@@ -216,7 +228,7 @@ def main():
         violation = protected_violation(f, allowed_files, preset.get("protected", ()))
         if violation:
             errors.append(violation)
-        elif f not in allowed_files:
+        elif f not in allowed_files and not paired_allowed(f, allowed_files, preset.get("paired", ())):
             if f.endswith(".md"):
                 errors.append(f"[UNSOLICITED MARKDOWN] Unauthorized markdown file created/modified: '{f}'")
             else:
