@@ -1,6 +1,6 @@
 # Playable Ads Standard
 
-- **Version:** `v0.1` (draft for review)
+- **Version:** `v0.2` (safe zone, TikTok SDK exception, render modes and performance proxy agreed; Mintegral checked against its own test guide)
 - **Scope:** HTML5 playable ads, including interactive end cards, for AppLovin, Unity Ads, Meta, Mintegral, Google Ads, TikTok, Liftoff and Moloco.
 - **Status:** Rules and checks are agreed here first. The gate code that enforces them comes in a later ticket.
 
@@ -17,7 +17,7 @@ src/  ->  core: index.html (single file, everything inlined, no network)
           ├─ liftoff/index.html      (MRAID adapter)
           ├─ meta/index.html         (FbPlayableAd adapter)
           ├─ moloco/index.html       (FbPlayableAd adapter, no mraid.js)
-          ├─ mintegral/<name>.zip    (window.install / gameReady / gameEnd adapter)
+          ├─ mintegral/<name>.zip    (window.install / gameReady / gameStart / gameClose / gameEnd adapter)
           ├─ google/<name>.zip       (ExitApi adapter + orientation meta)
           └─ tiktok/<name>.zip       (playable SDK adapter + config.json)
 ```
@@ -37,11 +37,18 @@ Each rule has an ID, the requirement, and the automated check that will enforce 
 
 ### R1. Single file, nothing external
 
-The core build is one `index.html`. Every image, audio, font and script is inlined (data URIs or inline `<script>`/`<style>`). At runtime the ad makes no network request of any kind.
+The core build is one `index.html`. Every image, audio, font and script is inlined (data URIs or inline `<script>`/`<style>`). At runtime the ad makes no network request of any kind. The file must also work when opened locally from disk (Mintegral).
+
+Every build starts with `<!DOCTYPE html>`, has explicit `<html>`, `<head>` and `<body>` elements with end tags, `<meta charset="utf-8">`, and this viewport tag (Mintegral, Google):
+
+```html
+<meta name="viewport" content="width=device-width,user-scalable=no,initial-scale=1.0,minimum-scale=1.0,maximum-scale=1.0">
+```
 
 - **Check (static):** In the HTML, every `src`, `href`, `srcset`, CSS `url()` and `@import` is a `data:` URI. In the JS, `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `navigator.sendBeacon`, dynamic `import()`, `importScripts`, `new Worker(<url>)` and `<iframe>` must not appear. Any hit fails.
-- **Check (runtime):** Headless Chrome intercepts every request after the HTML document. The count must be 0. The only exceptions are each adapter's allowlisted SDK URL (R1a). Anything else fails.
-- **R1a. Allowlisted SDK scripts:** These are the only external URLs allowed, and only in that network's package:
+- **Check (static):** The doctype, the three elements with end tags, the UTF-8 charset and the viewport tag are present. Any missing item fails.
+- **Check (runtime):** Headless Chrome intercepts every request after the HTML document. The count must be 0. The only exceptions are each adapter's allowlisted SDK URL (R1a). Anything else fails. The core build is also loaded from a `file://` URL and must reach its first frame.
+- **R1a. Allowlisted SDK scripts:** These are the only external URLs allowed, and only in that network's package. Both are required by the network itself, so they are accepted exceptions to R1:
   - TikTok: its playable SDK script.
   - Google: its `exitapi.js` script.
 
@@ -81,7 +88,7 @@ The bundle is built with tree-shaking and minification (esbuild or equivalent), 
 
 - **Load:** first rendered frame in under **2 s** (warn from 2 s, fail over 3 s).
 - **Frame rate:** average **30 FPS or more** during a scripted 10 s interaction.
-- **Check:** Headless Chrome with 4x CPU throttling and Fast 4G emulation (network is irrelevant because nothing is fetched). Load time is measured from navigation start to the first `requestAnimationFrame` that draws. Frame rate is sampled from `requestAnimationFrame` timestamps. Runs at 390x844 (portrait) and 844x390 (landscape).
+- **Check:** Headless Chrome with 4x CPU throttling as the stand-in for a mid-range phone, and Fast 4G emulation (network is irrelevant because nothing is fetched). Load time is measured from navigation start to the first `requestAnimationFrame` that draws. Frame rate is sampled from `requestAnimationFrame` timestamps. Runs at 390x844 (portrait) and 844x390 (landscape).
 
 ### R6. Lifecycle: start only when ready and viewable
 
@@ -90,13 +97,14 @@ The bundle is built with tree-shaking and minification (esbuild or equivalent), 
   - Then start only if `mraid.isViewable()` (or `mraid.viewable`) is true, because some exchanges never fire `viewableChange` for an ad that is already visible.
   - Listen to `viewableChange` once: pause and mute when it is false, resume when it is true.
 - **Mintegral:**
-  - Call `window.gameReady()` when loading is done.
+  - Load every resource during initialisation, then call `window.gameReady()`.
   - Start when Mintegral calls `gameStart()`.
   - Stop everything when it calls `gameClose()`.
   - Call `window.gameEnd()` on the win or lose screen.
+  - Call `window.gameRetry()` when the player starts another round, if the ticket has a retry loop.
 - **Meta, Moloco, Google, TikTok:** start after the document has loaded.
 - **All networks:** pause and mute on `document.visibilitychange` to hidden.
-- **Check (runtime):** A mock MRAID starts in `loading`, fires `ready` with `isViewable() === false`, and later flips to viewable. The check fails if any game frame is drawn, or audio plays, before viewable. It then sets the ad non-viewable and fails unless the game loop stops and audio is suspended within 200 ms. A mock Mintegral host checks `gameReady`, `gameStart`, `gameClose` and `gameEnd` the same way.
+- **Check (runtime):** A mock MRAID starts in `loading`, fires `ready` with `isViewable() === false`, and later flips to viewable. The check fails if any game frame is drawn, or audio plays, before viewable. It then sets the ad non-viewable and fails unless the game loop stops and audio is suspended within 200 ms. A mock Mintegral host checks `gameReady`, `gameStart`, `gameClose`, `gameEnd` and `gameRetry` the same way. Mintegral's own test tool is the final check for that network (section 4).
 
 ### R7. One CTA, the right call per network
 
@@ -106,12 +114,12 @@ The bundle is built with tree-shaking and minification (esbuild or equivalent), 
 | --- | --- |
 | AppLovin, Unity Ads, Liftoff | `mraid.open(storeUrl)`, with `storeUrl` chosen from the user agent (Android: Google Play; anything else: App Store) |
 | Meta, Moloco | `FbPlayableAd.onCTAClick()` with no arguments |
-| Mintegral | `window.install()` |
+| Mintegral | `window.install()`. The CTA button stays visible for the whole playable |
 | Google | `ExitApi.exit()` |
 | TikTok | `window.openAppStore()` |
 
 - **Check (static):** The game code must not contain `window.open`, `location.href`, `location.assign`, `location.replace`, `top.location`, a navigating `<a href>`, or `<form action>`. Store URLs may appear only in the MRAID adapters. Any hit fails.
-- **Check (runtime):** Each adapter's mock records CTA calls. Exactly the mapped call is made when the CTA is tapped.
+- **Check (runtime):** Each adapter's mock records CTA calls. Exactly the mapped call is made when the CTA is tapped. For Mintegral, the CTA's rect is present in `uiRects()` in every sampled frame.
 
 ### R8. No auto-redirect, no first-tap redirect
 
@@ -123,10 +131,12 @@ The store opens only from a player tap on the CTA, and only after the player has
   - Taps spread over the gameplay area before the CTA shows must make 0 CTA calls.
   - After one gameplay interaction, a tap on the CTA must make exactly 1 call.
 
+  On Mintegral the CTA is on screen from the start (R7), so the first-tap rule means a tap on it before any gameplay does nothing. Whether Mintegral's test tool accepts that is open question 1 in section 6.
+
 ### R9. Responsive, safe-area layout
 
 - **Orientation:** one build that works in portrait and landscape and re-lays out on `resize` and orientation change. There is no single-orientation build. Unity is deprecating them, and Liftoff, Mintegral and Moloco expect both.
-- **Reserved areas:** networks draw their own controls, such as close, countdown and privacy, in the top and bottom bands (Unity) and the top corners (Liftoff: 50x50 px each). Text, buttons and the CTA must stay inside a **safe zone**, set out below as a working proposal.
+- **Reserved areas:** networks draw their own controls, such as close, countdown and privacy, in the top and bottom bands (Unity) and the top corners (Liftoff: 50x50 px each). Text, buttons and the CTA must stay inside a **safe zone**.
 - **Safe zone:**
   - Inside `env(safe-area-inset-*)`.
   - Below the top 15% of the viewport.
@@ -134,11 +144,11 @@ The store opens only from a player tap on the CTA, and only after the player has
   - Outside a 60x60 px square in each top corner.
 - **Check (runtime):** The game reports its interactive rects through `window.__playable.uiRects()`, in CSS pixels, for both canvas-drawn and DOM UI. At 390x844, 844x390, 768x1024 and 1024x768, every rect must sit inside the safe zone. Screenshots of each viewport are saved for review.
 
-### R10. No fake or custom close UI
+### R10. No fake or custom close UI, no own loading screen
 
-No custom or fake close button, fake system dialog, fake notification, false progress bar or misleading countdown. Networks supply close, skip and loading UI.
+No custom or fake close button, fake system dialog, fake notification, false progress bar or misleading countdown. Networks supply close, skip and loading UI, so the ad has no loading screen of its own (Mintegral adds one); R5 keeps load short enough that none is needed.
 
-- **Check:** a review item for the auditor, using the screenshots from R9. The static check warns on a visible element or drawn label whose text is `×`, `X`, `Close` or `Skip`.
+- **Check:** a review item for the auditor, using the screenshots from R9. The static check warns on a visible element or drawn label whose text is `×`, `X`, `Close`, `Skip` or `Loading`.
 
 ### R11. Audio
 
@@ -160,15 +170,15 @@ No custom or fake close button, fake system dialog, fake notification, false pro
 
 ### R13. Compatibility
 
-The ad runs on Android 5+ WebView and iOS 13+ Safari WebView, which is Unity's stated minimum and covers the others.
+The ad runs on Android 5+ WebView and iOS 13+ Safari WebView, which is Unity's stated minimum and covers the others. Input uses Pointer Events, so every interaction (tap, drag, swipe) also works with a mouse in a desktop browser; Mintegral's test tool and Moloco's desktop placements need this.
 
-- **Check:** JS is transpiled to ES2018, verified with a syntax check (for example `es-check es2018`). The runtime checks in R5 to R11 run in Chromium plus WebKit (Playwright), portrait and landscape.
+- **Check:** JS is transpiled to ES2018, verified with a syntax check (for example `es-check es2018`). The runtime checks in R5 to R11 run in Chromium plus WebKit (Playwright), portrait and landscape. The scripted interaction in R5 and R8 is run once with touch and once with a mouse, and both must complete.
 
 ### R14. Robustness
 
 - If WebGL is used, handle a failed context and `webglcontextlost` by showing a static fallback with the CTA. AppLovin requires a fallback.
 - Do not override `console` methods (Mintegral).
-- Do not fire attribution or tracking events. The networks attribute clicks server-side (Unity).
+- Do not fire attribution or tracking events. The networks attribute clicks server-side (Unity). Mintegral's optional event reporting (`action.json` and `window.HttpAPI.sendPoint`) is not used.
 - Do not use `localStorage`/`sessionStorage` for anything the ad needs to work.
 - **Check:** In the runtime check, forcing `getContext("webgl")` to return `null` must still show a CTA. A static scan for `console.<method> =`, `localStorage` and `sessionStorage` fails on any hit.
 
@@ -176,13 +186,13 @@ The ad runs on Android 5+ WebView and iOS 13+ Safari WebView, which is Unity's s
 
 An end card, a tutorial hand, a fail/retry loop and a timer are added only when the ticket asks for them. When present:
 
-- the end card shows the CTA;
+- the end card shows the CTA, with an animation that draws the eye to it (Mintegral requires this on win and lose screens);
 - Mintegral's `gameEnd()` is called when it appears;
 - a timer starts only after the first interaction (AppLovin).
 
 ## 3. Per-network requirements
 
-Source key: **O** = official network documentation; **T** = third-party documentation only (Admiral Media, Luna, Segwise). Confirm T items with the network's test tool before relying on them.
+Source key: **O** = official network documentation or the network's own test guide; **T** = third-party documentation only (Admiral Media, Segwise). Confirm T items with the network's test tool before relying on them.
 
 | Network | Package | Max size | Lifecycle | CTA | Extra requirements | Source |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -191,13 +201,20 @@ Source key: **O** = official network documentation; **T** = third-party document
 | Liftoff | Single HTML (a ZIP with one folder is also accepted) | HTML 5 MB | MRAID: check `getState()`, wait for `ready`, then check `mraid.viewable` at once; `viewableChange` registered once | `mraid.open()` (or `window.Liftoff.open()` inside `Liftoff.ready`) | No `window.location`; no `<iframe>`; no close button; top 50x50 px corners may be covered; audio only after interaction; no external destination without a deliberate tap; responsive. Playables need account-manager approval on Liftoff Direct | O |
 | Meta | Single HTML, or ZIP (≤ 100 files, `index.html` ≤ 2 MB) | HTML 2 MB; ZIP 5 MB | Not documented; start on load | `FbPlayableAd.onCTAClick()` (required, upload fails without it) | No JS redirects; App Installs objective only; lead-in video uploaded separately; passes Meta's virus scan | O (sizes, CTA, redirects); T (lead-in, placements) |
 | Moloco | Single `.html`/`.htm`, all assets as data URIs; ZIP rejected | < 5 MB | No MRAID (`mraid.js` banned); start on load | `FbPlayableAd.onCTAClick()` with no parameters | No `XMLHttpRequest`; no external references or dynamic loading; no JS redirects; portrait and landscape; works on phones, tablets, desktop | O |
-| Mintegral | ZIP; ZIP, assets folder and HTML share one name (letters, digits, underscores); non-JS/HTML assets base64 | 5 MB | Own API, no MRAID: call `window.gameReady()` when loaded; implement `gameStart()` and `gameClose()`; call `window.gameEnd()` at the end; `window.gameRetry()` if replay exists | `window.install()` | No own close button or loader; no redirect without user action; no `console` overrides; any-time rotation. Official helpcenter only links to a guide | T |
+| Mintegral | ZIP; ZIP, assets folder and HTML share one name; file names use only letters, digits and underscores; every non-JS/HTML asset base64; HTML opens locally; no unused libraries or dev tools | 5 MB | Own API, no MRAID: load everything, then call `window.gameReady()`; expose global `gameStart()` and `gameClose()`, which Mintegral calls; call `window.gameEnd()` on win or lose; `window.gameRetry()` if replay exists | `window.install()`, called as `window.install && window.install()`; CTA visible for the whole playable | No own close button or loading page; no auto-redirect (after load or on a timer); no `console` overrides; portrait and landscape with free rotation; mouse input must work for the test tool; win/lose CTA animated; utf-8 charset; QA takes 3 to 5 business days | O |
 | Google Ads | ZIP, ≤ 512 files, `index.html` with `<!DOCTYPE html>`, `<html>`, `<body>`, explicit end tags | 5 MB | Start on load | `ExitApi.exit()` with `exitapi.js` in `<head>` (otherwise Google adds its own Install button) | `<meta name="ad.orientation" content="portrait,landscape">`; external references blocked except Google-hosted fonts/libraries; no sound before interaction; UTF-8 | O |
 | TikTok | ZIP with top-level `index.html` and `config.json` | 5 MB (compressed) | Start on load | `window.openAppStore()` | TikTok playable SDK `<script>` at the bottom of `<body>` before game JS; `config.json` with `"Playable_orientation"` (0 both, 1 portrait, 2 landscape; TikTok's own example has a trailing comma, so emit strict JSON); no MRAID; no dynamic external loading, JS redirects or HTTP requests other than the SDK | O |
 
 Not supported: **ironSource** as an advertiser channel. Unity stopped new ironSource Ads campaigns and creatives on 15 April 2026 and direct demand on 30 April 2026. For Unity inventory, use the Unity Ads package. (T)
 
-## 4. Ticket fields for a playable
+## 4. Manual checks before launch
+
+These are not part of the automated gate. The user runs them before a playable goes live:
+
+- **Real devices:** play the build on at least one real Android phone and one real iPhone, in portrait and landscape, and confirm load time, frame rate, audio and the CTA behave as the gate measured. The gate's 4x CPU throttle is only a stand-in.
+- **Network test tools:** upload each package to the network's own preview or test tool where one exists, such as Mintegral's playable test tool, and fix anything it reports.
+
+## 5. Ticket fields for a playable
 
 A playable ticket's handoff adds:
 
@@ -208,14 +225,18 @@ NETWORKS: applovin,unity,liftoff,meta,moloco,mintegral,google,tiktok
 OPTIONAL: endcard,tutorial,retry,timer
 ```
 
-## 5. Sources
+## 6. Open questions
+
+1. **Mintegral CTA on first tap:** Mintegral wants the CTA visible from the start, and R8 says the first tap never opens the store. Proposal: keep R8 for every network, and confirm with Mintegral's test tool on the first real build that a CTA which ignores a tap made before any gameplay passes review. If it does not pass, Mintegral gets an exception to R8.
+
+## 7. Sources
 
 - AppLovin: [Best practices & guidelines](https://support.applovin.com/en/growth/promoting-your-apps/creatives/best-practices-and-guidelines)
 - Unity Ads: [Playable specifications](https://docs.unity.com/en-us/user-acquisition/creatives/specifications/playable)
 - Liftoff: [HTML Ads Integration](https://support.accelerate.liftoff.io/hc/en-us/articles/52724569196699-HTML-Ads-Integration), [Creative Guidelines](https://support.accelerate.liftoff.io/hc/en-us/articles/52123097625499-Creative-Guidelines), [Creative Asset Requirements](https://support.vungle.com/hc/en-us/articles/360057064312)
 - Meta: [Playable Ads for Mobile Apps](https://developers.facebook.com/docs/app-ads/formats/playable-ad); third-party summary: [Admiral Media, Meta](https://admiral.media/playable-ads/meta/)
 - Moloco: [Playable and Interactive End Card creative guide](https://help.moloco.com/hc/articles/24124525963799)
-- Mintegral: [Playable ad guide (links only)](https://helpcenter.mintegral.com/en/docs/playable-ad-guide); third-party: [Admiral Media, Mintegral](https://admiral.media/playable-ads/mintegral/), [Luna, Mintegral](https://docs.lunalabs.io/docs/playable/ad-networks/mintegral)
+- Mintegral: [Mindworks playable testing guideline](https://www.playturbo.com/review/doc) (Mintegral's test tool guide, checked 2026-12-22), [Playable ad guide (links only)](https://helpcenter.mintegral.com/en/docs/playable-ad-guide)
 - Google Ads: [About HTML5 for App campaigns](https://support.google.com/google-ads/answer/7584219)
 - TikTok: [About TikTok Playable ads](https://ads.tiktok.com/help/article/playable-ads)
 - ironSource status: [Segwise, playable specs by network](https://segwise.ai/blog/playable-ad-specs-by-network)
