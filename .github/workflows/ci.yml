@@ -48,3 +48,47 @@ jobs:
           pip install ruff pytest
           ruff check . --extend-exclude .agents
           pytest || [ $? -eq 5 ]
+
+  playable-preset:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .agents/presets/playable
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for the playable preset
+        id: preset
+        working-directory: .
+        run: |
+          if [ -f .agents/presets/playable/package-lock.json ]; then echo "present=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Setup Node.js
+        if: steps.preset.outputs.present == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: .agents/presets/playable/package-lock.json
+
+      - name: Install the preset and browsers
+        if: steps.preset.outputs.present == 'true'
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium webkit
+
+      - name: Preset tests (static and runtime fixtures)
+        if: steps.preset.outputs.present == 'true'
+        run: npm test
+
+      - name: Full gate on the sample playable
+        if: steps.preset.outputs.present == 'true'
+        run: node tools/gate.mjs --project sample --optional endcard --out /tmp/sample-dist
+
+      - name: Upload gate evidence
+        if: always() && steps.preset.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playable-gate-evidence
+          path: /tmp/sample-dist
+          if-no-files-found: ignore

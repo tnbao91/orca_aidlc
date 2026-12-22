@@ -1,0 +1,59 @@
+{
+  "description": "Extra check_slop.py rules for tickets with PRESET: playable. See docs/presets/playable/STANDARD.md.",
+  "protected_config": [
+    "playable/playable.json",
+    "playable/package.json",
+    "playable/package-lock.json"
+  ],
+  "banned": [
+    {
+      "pattern": "\\bwindow\\.open\\b|\\blocation\\.(href|assign|replace)\\b|\\b(top|parent)\\.location\\b",
+      "message": "R7: navigation is banned; call bridge.cta()",
+      "paths": [
+        "playable/"
+      ]
+    },
+    {
+      "pattern": "\\bmraid\\.|FbPlayableAd|ExitApi|openAppStore|\\bwindow\\.install\\b|\\bwindow\\.game(Ready|End|Start|Close|Retry)\\b",
+      "message": "R7: network APIs belong to the preset's adapters; use playable:bridge",
+      "paths": [
+        "playable/"
+      ]
+    },
+    {
+      "pattern": "\\bfetch\\s*\\(|XMLHttpRequest|\\bWebSocket\\b|\\bEventSource\\b|sendBeacon|\\bimport\\s*\\(|importScripts|new\\s+Worker\\s*\\(|<iframe",
+      "message": "R1: no network requests, dynamic imports, workers or iframes",
+      "paths": [
+        "playable/"
+      ]
+    },
+    {
+      "pattern": "\\bconsole\\s*\\.\\s*[A-Za-z]+\\s*=(?!=)",
+      "message": "R14: do not override console methods",
+      "paths": [
+        "playable/"
+      ]
+    },
+    {
+      "pattern": "\\b(localStorage|sessionStorage)\\b",
+      "message": "R14: do not use web storage",
+      "paths": [
+        "playable/"
+      ]
+    },
+    {
+      "pattern": "\\bnew\\s+Audio\\s*\\(|<audio\\b",
+      "message": "R11: use playable:audio (Web Audio), not HTMLAudioElement",
+      "paths": [
+        "playable/"
+      ]
+    },
+    {
+      "pattern": "\\bsetTimeout\\s*\\([^)]*\\bcta\\b|\\bcta\\b[^;]*\\bsetTimeout\\b",
+      "message": "R8: call bridge.cta() inside the tap handler, not from a timer",
+      "paths": [
+        "playable/"
+      ]
+    }
+  ]
+}
