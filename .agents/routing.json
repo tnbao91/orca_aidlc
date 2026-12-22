@@ -9,129 +9,67 @@
     {
       "agent": "fable",
       "provider": "anthropic",
-      "tier": 1,
-      "domains": [
-        "UI",
-        "BACKEND",
-        "CORE"
-      ]
+      "tier": 1
     },
     {
       "agent": "astra",
       "provider": "openai",
-      "tier": 1,
-      "domains": [
-        "BACKEND",
-        "CORE",
-        "UI"
-      ]
+      "tier": 1
     },
     {
       "agent": "carbon",
       "provider": "google",
-      "tier": 1,
-      "domains": [
-        "UI",
-        "CORE",
-        "BACKEND"
-      ]
+      "tier": 1
     },
     {
       "agent": "opus",
       "provider": "anthropic",
-      "tier": 2,
-      "domains": [
-        "UI",
-        "CORE",
-        "BACKEND"
-      ]
+      "tier": 2
     },
     {
       "agent": "sol",
       "provider": "openai",
-      "tier": 2,
-      "domains": [
-        "BACKEND",
-        "CORE",
-        "UI"
-      ]
+      "tier": 2
     },
     {
       "agent": "neon",
       "provider": "google",
-      "tier": 2,
-      "domains": [
-        "UI",
-        "CORE",
-        "BACKEND"
-      ]
+      "tier": 2
     },
     {
       "agent": "deepseek-pro",
       "provider": "deepseek",
-      "tier": 2,
-      "domains": [
-        "BACKEND",
-        "CORE",
-        "UI"
-      ]
+      "tier": 2
     },
     {
       "agent": "sonnet",
       "provider": "anthropic",
-      "tier": 3,
-      "domains": [
-        "UI",
-        "BACKEND",
-        "CORE"
-      ]
+      "tier": 3
     },
     {
       "agent": "terra",
       "provider": "openai",
-      "tier": 3,
-      "domains": [
-        "BACKEND",
-        "CORE",
-        "UI"
-      ]
+      "tier": 3
     },
     {
       "agent": "haiku",
       "provider": "anthropic",
-      "tier": 4,
-      "domains": [
-        "UI",
-        "BACKEND"
-      ]
+      "tier": 4
     },
     {
       "agent": "luna",
       "provider": "openai",
-      "tier": 4,
-      "domains": [
-        "BACKEND",
-        "UI"
-      ]
+      "tier": 4
     },
     {
       "agent": "helium",
       "provider": "google",
-      "tier": 4,
-      "domains": [
-        "UI",
-        "BACKEND"
-      ]
+      "tier": 4
     },
     {
       "agent": "deepseek-flash",
       "provider": "deepseek",
-      "tier": 4,
-      "domains": [
-        "BACKEND",
-        "UI",
-        "CORE"
-      ]
+      "tier": 4
     }
   ],
   "schedule": {

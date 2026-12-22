@@ -46,7 +46,6 @@ def is_deepseek_peak(cfg: dict) -> bool:
 def pick_best_candidate(
     candidates: list[dict],
     target_tier: int,
-    domain: str,
     preferred_providers: list[str],
     exclude_provider: str | None = None,
 ) -> dict:
@@ -58,10 +57,8 @@ def pick_best_candidate(
     )
     tier_pool = [c for c in pool if c["tier"] == chosen_tier]
 
-    def score(item: dict) -> tuple[int, int]:
-        p_rank = preferred_providers.index(item["provider"]) if item["provider"] in preferred_providers else 99
-        d_rank = item["domains"].index(domain) if domain in item["domains"] else 99
-        return (p_rank, d_rank)
+    def score(item: dict) -> int:
+        return preferred_providers.index(item["provider"]) if item["provider"] in preferred_providers else 99
 
     return sorted(tier_pool, key=score)[0]
 
@@ -228,14 +225,13 @@ def run_with_fallback(
 
         if role == "implement":
             complexity = parse_spec_tag(spec, "COMPLEXITY", "MEDIUM").upper()
-            domain = parse_spec_tag(spec, "DOMAIN", "BACKEND").upper()
             rule = cfg["complexity_map"].get(complexity, cfg["complexity_map"]["MEDIUM"])
             target_tier = max(1, rule["target_tier"] - failures)
             effort = rule["effort"]
             if failures:
                 effort = "medium" if effort == "low" else "high"
 
-            chosen = pick_best_candidate(candidates, target_tier, domain, preferred)
+            chosen = pick_best_candidate(candidates, target_tier, preferred)
             agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "IMPLEMENT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
@@ -255,12 +251,11 @@ def run_with_fallback(
             )
         else:
             risk = parse_spec_tag(spec, "RISK", "MEDIUM").upper()
-            domain = parse_spec_tag(spec, "DOMAIN", "BACKEND").upper()
             last_impl = state.get("last_impl_provider", "")
             target_tier = 1 if risk == "HIGH" else 2
             effort = "high" if risk == "HIGH" else "medium"
 
-            chosen = pick_best_candidate(candidates, target_tier, domain, preferred, exclude_provider=last_impl or None)
+            chosen = pick_best_candidate(candidates, target_tier, preferred, exclude_provider=last_impl or None)
             agent = override_agent or parse_spec_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "AUDIT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
