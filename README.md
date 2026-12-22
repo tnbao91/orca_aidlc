@@ -18,6 +18,7 @@ The repository is a template: copy it into a project, then let the Lead fill in 
 - [Configuration](#configuration)
 - [Known limits](#known-limits)
 - [Security notes](#security-notes)
+- [License](#license)
 
 ## How it works
 
@@ -50,7 +51,7 @@ The flow, step by step:
 
 1. **Inception.** You describe a feature. The Lead asks clarifying questions, updates `docs/PRD.md` and `docs/ARCHITECTURE.md` (bumping `Version: vX.Y`), then splits the work into small, dependency-ordered tickets in `docs/BOARD.json`.
 2. **Handoff.** For each ready ticket the Lead writes `.agents/handoff_<session>_<ticket>.md` with `COMPLEXITY`, `RISK`, `VISUAL_REVIEW`, `MAX_NET_LINES`, optional agent/effort overrides, the **Allowed Files**, the steps and one or more `VERIFY_CMD:` lines.
-3. **Implement.** `dispatch.py --role implement` refuses to start a new ticket on a worktree with uncommitted changes, then freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the shared usage ledger (subscriptions first, least-used provider first), and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
+3. **Implement.** `dispatch.py --role implement` refuses to start a new ticket on a worktree with uncommitted changes, then freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the subscription usage Orca reports and the shared usage ledger (subscriptions first, least-used first), and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
 4. **Wait.** Dispatch waits until the worker appends `## IMPLEMENTATION REPORT` to the handoff or Orca posts `worker_done` for that dispatch. A worker that ends without a report is read with `worker-read`. A quota stop puts that provider on cooldown and falls back to the next one. Anything else, or a timeout, exits `1`, and a timed-out worker is stopped.
 5. **Gate and verification.** Dispatch re-runs `check_slop.py --require-state`, then runs the frozen `VERIFY_CMD` commands itself (no shell, with a timeout). A failure appends `## GATE FEEDBACK` or `## VERIFY FEEDBACK` to the handoff and counts as one failed attempt.
 6. **Audit.** `dispatch.py --role audit` starts an auditor from a different provider in the same worktree, so it sees the uncommitted diff. It must append `## AUDIT VERDICT` whose first line is `AUDIT PASSED` or `AUDIT FAILED`. If the auditor changes any file, its verdict is rejected.
@@ -95,6 +96,8 @@ docs/BOARD.json              Ticket backlog
 .agents/scripts/dispatch.py  Routing, worker start/wait, gate re-run, audit, escalation
 .agents/scripts/check_slop.py  Hard gate
 .agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
+.agents/scripts/orca_usage.py  Reads subscription usage from `orca account list --json`
+.agents/scripts/code_scan.py   Blanks comments and strings for the gate's split-line check
 .agents/scripts/media_gen.py   Image / video / audio / TTS generation
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
 .agents/presets/playable/    Playable ads preset: bridge, network adapters, build, packaging, gate
@@ -166,7 +169,10 @@ How dispatch picks:
 
 - **Target tier:** `complexity_map` gives the tier and effort (LOW 4/low, MEDIUM 3/medium, HIGH 2/high, CRITICAL 1/high). Each earlier failure moves the tier up by one (minimum 1) and raises effort from low to medium, or otherwise to high.
 - **Subscriptions first:** the providers in `provider_groups.subscription` (`google`, `anthropic`, `openai`) are always tried before `provider_groups.payg` (`deepseek`). DeepSeek is used only when no subscription provider can take the job.
-- **Rotation:** among the providers in a group, dispatch picks the one with the fewest dispatches in `usage.json`, then the one used longest ago, so usage goes down evenly across your subscriptions instead of one provider taking everything.
+- **Usage from Orca:** before each pick, dispatch reads `orca account list --json`, the same data as Orca's Usage panel. For each agent it takes the most used window that applies to it (5-hour session, weekly, Fable weekly for fable; for Antigravity the bucket of the model's family, so a Gemini model reads the Gemini bucket and a Claude or GPT model the other one). A window whose reset time has passed counts as 0 %.
+- **Near the limit:** an agent at or over `quota_threshold_percent` (default 90) is skipped like a cooling provider, so the next subscription takes the job, and DeepSeek only when every subscription is near its limit or cooling.
+- **Rotation:** among the agents left at the chosen tier, dispatch picks the lowest usage in steps of `quota_band_percent` (default 10), then the fewest dispatches in `usage.json`, then the one used longest ago, so usage goes down evenly across your subscriptions instead of one provider taking everything.
+- **No usage data:** an agent Orca shows no usage for (not signed in to Orca, API-key billing such as `dsh`, an unknown model family) is never skipped for that. It sits at the average usage of the others at its tier, so rotation by dispatch count decides. When Orca cannot be read at all, dispatch rotates by dispatch count as before and says so.
 - **Missing tier:** if no usable agent in the group sits at the target tier, the nearest weaker tier is used first, then a stronger one. A subscription agent at another tier still beats DeepSeek.
 - **Retries:** after a failed attempt, the next implementer avoids the provider that just failed whenever another one can take the job, so a CRITICAL ticket moves from carbon to astra to fable instead of retrying the same model.
 - **Quota cooldown:** a quota or rate-limit failure marks that provider for `quota_cooldown_minutes` (default 60) and dispatch retries with the next provider, up to one attempt per provider. Later tickets skip a cooling provider. If every provider is cooling down, dispatch tries them anyway and warns.
@@ -204,11 +210,13 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - **Scope:** a file outside Allowed Files. A markdown file outside Allowed Files is reported as unsolicited markdown.
 - **Banned code in added lines:** `any` and type suppressions, TODO/FIXME/XXX, `NotImplementedError` stubs, empty `catch {}`, `except: pass`, skipped tests.
 - **Security in added lines:** hardcoded keys (`sk-…`, `AKIA…`, private keys), `eval`/`exec`, `dangerouslySetInnerHTML`, `shell=True`.
+- **Banned code split across lines:** for Python (its own tokenizer) and C-like languages (JS/TS, C#, Java, Go, Rust, Swift, Kotlin, C/C++), the gate also blanks out comments and strings, joins the code into one stream and runs the same patterns, so `eval\n(x)` or `subprocess.run(\n cmd,\n shell=True)` is caught when it touches an added line.
+- **Binary files:** detected with `git diff --numstat`. They are not scanned or counted in `MAX_NET_LINES`; outside `public/assets/` each one must be at most `max_binary_file_kb` (default 2048 KB).
 - **Comments:** comment lines in code files unless they contain a URL.
 - **Test tampering:** removed assertions in test or spec files.
 - **Bloat:** more added lines than `MAX_NET_LINES` (`public/assets/` is not counted).
 - **Visual evidence:** when `VISUAL_REVIEW: REQUIRED`, at least one screenshot and one `.webm`/`.mp4` in the evidence folder.
-- **Handoff tamper:** the frozen spec part of the handoff changed, text was added to it outside a new `##` section, or a `KEY: value` tag line (`BASE_SHA`, `AUDIT_AGENT`, `RISK`, `VERIFY_CMD`, …) was appended.
+- **Handoff tamper:** the frozen spec part of the handoff changed, text was added to it outside a new `##` section, a `KEY: value` tag line (`BASE_SHA`, `AUDIT_AGENT`, `RISK`, `VERIFY_CMD`, …) was appended, a preset tag with a valid value was appended in any case, or the state file's spec no longer matches the tags dispatch saved with it.
 
 ## Configuration
 
@@ -232,18 +240,36 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - `catalog`: agent, provider and tier.
 - `provider_groups`: `subscription` providers are always tried before `payg` providers.
 - `quota_cooldown_minutes`: how long a provider is skipped after a quota or rate-limit failure (default 60).
+- `orca_usage`: read subscription usage from Orca before each pick (default `true`).
+- `quota_threshold_percent`: skip an agent whose usage is at or over this (default 90).
+- `quota_band_percent`: usage differences smaller than this step do not count, so dispatch count decides (default 10).
 - `complexity_map`: target tier and effort per complexity.
-- Optional keys: `worker_timeout_minutes` (default 60), `worker_poll_seconds` (default 15) and `verify_timeout_minutes` (default 20, per `VERIFY_CMD`).
+- Optional keys: `worker_timeout_minutes` (default 60), `worker_poll_seconds` (default 15), `verify_timeout_minutes` (default 20, per `VERIFY_CMD`), `orca_usage_timeout_seconds` (default 30) and `max_binary_file_kb` (default 2048, the size cap for binary files outside `public/assets/`).
 
 **`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents` and `pytest` (a run with no tests collected passes). Every step can fail the PR.
 
 ## Known limits
 
+Core workflow:
+
 - **The state file can still be edited by a worker.** Workers have a shell in the same worktree, so a worker could edit `.git/aidlc-state/`. Dispatch notices only if the file changes while it is watching that worker.
 - **The dispatch id key is unverified.** Dispatch reads it as `dispatchId`/`dispatch_id` from `worker-start --json`, which has not been confirmed on a real run yet. Without it, dispatch still works by waiting for the handoff section, but it cannot detect `worker_done` or stop a timed-out worker.
-- **`VERIFY_CMD` runs without a shell.** Pipes, `&&` and environment-variable expansion do not work in the line itself; put them in a package script.
-- **Rotation counts dispatches, not tokens.** A long ticket and a short one count the same. Two dispatches started at the same moment may both pick the same provider, because the count is recorded only after a worker starts.
+- **Usage covers only what Orca reports.** Codex shows no usage until it is signed in through Orca, and DeepSeek never does, so those rotate by dispatch count. Orca's figures can lag a few minutes, and the `orca account list --json` shape is not documented; dispatch reads it defensively and falls back when a field is missing.
+- **A stop mid-run is still a text match.** When a worker hits its limit during a run, dispatch notices it only when Orca's start error or the worker's output contains one of a few words ("quota", "rate limit", "usage limit", "429", "capacity"). A stop worded differently counts as an error (exit `1`), and a worker that ends without its report while its output merely mentions one of those words is treated as a quota stop.
+- **Two dispatches at the same moment may pick the same provider.** Neither has started a worker yet, so neither shows in the other's usage.
 - **One dispatch per worktree.** The lock stops a second dispatch in the same worktree. Concurrent Leads need their own worktrees, and their uncommitted work would still mix if they shared one.
+- **`VERIFY_CMD` runs without a shell.** Pipes, `&&`, `~` and environment-variable expansion do not work in the line itself; put them in a package script.
+
+The hard gate:
+
+- **The gate matches patterns, not meaning.** Comments and strings are blanked and lines joined before matching, so a banned call split across lines is caught, but a call built from strings at runtime (`window["ev" + "al"]`) is not. In JS a regex literal that holds a quote can confuse the scan of the rest of that file; the line-by-line scan still runs there. The auditor is the backstop.
+- **Tags written after the spec are ignored, and flagged only when they look like real tags.** Dispatch saves the spec's tags in the state file, and every reader (dispatch, `check_slop.py`, the preset gates) reads that frozen copy. A tag line a worker appends, in any case, fails the gate when its value is one the tag accepts (`build: android`), so report lines such as `Tests: 5 passed` stay allowed. Without a state file, `check_slop.py` and the preset gates refuse a handoff that already holds worker output.
+
+Media and presets:
+
+- **`media_gen.py` has not run against a live BytePlus account.** The image, video, audio and TTS request formats follow BytePlus ModelArk's documentation but are unverified.
+- **Playable preset:** the runtime checks need Playwright's Chromium and WebKit on the machine that runs the gate. Each network's own test tool (Mintegral's especially) and real devices stay manual.
+- **Unity mobile preset:** the gate has run only against a fake Unity executable; `gate.py --selftest` on the Mac is its first real run. Unity 7 is still a pre-release, the gate runs on the Mac only (no CI), each new worktree re-imports `Library/` unless uwt is set up (see the preset README), even then the first open compiles every script, and the gate stops while an Editor has the same worktree open.
 
 ## Security notes
 
@@ -251,3 +277,7 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - Workers cannot change the gate, the routing, the docs or CI: changes under `.agents/`, `.orca/`, `docs/` and `.github/` fail the gate.
 - Branch protection on `main` is what finally keeps unreviewed code out; set it up on GitHub.
 - `media_gen.py` sends `BYTEPLUS_API_KEY` only over https to an allowlisted host. The default base URL is `https://ark.ap-southeast.bytepluses.com/api/v3` (BytePlus ModelArk). Override it with `BYTEPLUS_BASE_URL`; a host outside the allowlist is refused unless you add it to `BYTEPLUS_ALLOWED_HOSTS`.
+
+## License
+
+[MIT](LICENSE). Presets use npm packages (`esbuild`, `acorn`, `playwright`) and, optionally, Unity's `unity-worktree-cow`; none of them is copied into this repository, and each keeps its own license.

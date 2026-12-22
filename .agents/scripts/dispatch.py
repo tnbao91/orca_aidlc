@@ -20,10 +20,12 @@ from aidlc_state import (
     read_usage,
     record_dispatch,
     save_state,
+    spec_tags,
     state_digest,
     state_path,
     utc_now,
 )
+from orca_usage import describe, quota_for, read_rate_limits
 
 ROUTING_FILE = Path(".agents/routing.json")
 ORCA_CONFIG_FILE = Path(".orca/config.json")
@@ -63,14 +65,33 @@ def cooling_down(usage: dict, provider: str) -> bool:
     until = usage.get(provider, {}).get("quota_until")
     return bool(until) and until > utc_now().isoformat(timespec="seconds")
 
+def agent_quotas(candidates: list[dict], limits: dict | None) -> dict:
+    """Orca usage per catalog agent; an agent maps to None when Orca has no data for it."""
+    if not limits:
+        return {}
+    agents = load_orca_agents()
+    quotas = {}
+    for item in candidates:
+        entry = agents.get(item["agent"], {})
+        quotas[item["agent"]] = quota_for(limits, entry.get("orca_agent", ""), entry.get("model", ""))
+    return quotas
+
+def quota_full(quotas: dict, item: dict, threshold: float) -> bool:
+    q = quotas.get(item["agent"])
+    return q is not None and q["used"] >= threshold
+
 def pick_best_candidate(
     candidates: list[dict],
     target_tier: int,
     groups: list[list[str]],
     usage: dict,
     exclude_provider: str | None = None,
+    quotas: dict | None = None,
+    threshold: float = 90,
+    band: float = 10,
 ) -> dict:
     order = [p for group in groups for p in group]
+    quotas = quotas or {}
 
     def choose(pool: list[dict]) -> dict:
         available_tiers = sorted({c["tier"] for c in pool})
@@ -79,11 +100,18 @@ def pick_best_candidate(
             key=lambda t: (0 if t == target_tier else (1 if t > target_tier else 2), abs(t - target_tier)),
         )
         tier_pool = [c for c in pool if c["tier"] == chosen_tier]
+        # Agents Orca has no usage for sit at the pool's average, so they are
+        # neither preferred nor avoided on usage and fall back to rotation.
+        known = [quotas[c["agent"]]["used"] for c in tier_pool if quotas.get(c["agent"])]
+        neutral = sum(known) / len(known) if known else 0.0
 
-        def score(item: dict) -> tuple[int, str, int]:
+        def score(item: dict) -> tuple[int, int, str, int]:
+            q = quotas.get(item["agent"])
+            used = q["used"] if q else neutral
+            used_band = int(used // band) if band > 0 else 0
             stats = usage.get(item["provider"], {})
             rank = order.index(item["provider"]) if item["provider"] in order else len(order)
-            return (stats.get("dispatches", 0), stats.get("last_used", ""), rank)
+            return (used_band, stats.get("dispatches", 0), stats.get("last_used", ""), rank)
 
         return min(tier_pool, key=score)
 
@@ -92,12 +120,12 @@ def pick_best_candidate(
             pool = [
                 c for c in candidates
                 if c["provider"] in group and c["provider"] != exclude_provider
-                and not (respect_cooldown and cooling_down(usage, c["provider"]))
+                and not (respect_cooldown and (cooling_down(usage, c["provider"]) or quota_full(quotas, c, threshold)))
             ]
             if pool:
                 if not respect_cooldown and "cooldown" not in _warned:
                     _warned.add("cooldown")
-                    print("[Dispatch] WARNING: every usable provider is cooling down after a quota hit; trying anyway.", file=sys.stderr)
+                    print("[Dispatch] WARNING: every usable provider is cooling down after a quota hit or is near its usage limit; trying anyway.", file=sys.stderr)
                 return choose(pool)
     return choose(candidates)
 
@@ -255,6 +283,9 @@ def run_with_fallback(
     verify_timeout_s = float(cfg.get("verify_timeout_minutes", 20)) * 60
     ticket = handoff_path.stem.replace("handoff_", "")
     max_attempts = max(4, len({c["provider"] for c in cfg["catalog"]}))
+    use_orca_usage = cfg.get("orca_usage", True)
+    threshold = float(cfg.get("quota_threshold_percent", 90))
+    band = float(cfg.get("quota_band_percent", 10))
 
     for attempt in range(max_attempts):
         candidates = get_available_catalog(cfg, excluded_providers)
@@ -262,6 +293,25 @@ def run_with_fallback(
         if not candidates:
             print("ERROR: All enabled providers exhausted or rate-limited.", file=sys.stderr)
             sys.exit(2 if excluded_providers else 1)
+        quotas: dict = {}
+        if use_orca_usage and not override_agent:
+            limits = read_rate_limits(float(cfg.get("orca_usage_timeout_seconds", 30)))
+            if limits is None:
+                if "orca_usage" not in _warned:
+                    _warned.add("orca_usage")
+                    print("[Dispatch] Could not read usage from `orca account list --json`; rotating by dispatch count.", file=sys.stderr)
+            else:
+                quotas = agent_quotas(candidates, limits)
+                seen: dict[str, dict[str, str]] = {}
+                for item in candidates:
+                    seen.setdefault(item["provider"], {})[item["agent"]] = describe(quotas.get(item["agent"]))
+                parts = []
+                for provider, by_agent in seen.items():
+                    texts = set(by_agent.values())
+                    parts.append(f"{provider} {texts.pop()}" if len(texts) == 1 else
+                                 f"{provider}: " + ", ".join(f"{a} {t}" for a, t in by_agent.items()))
+                print("[Dispatch] Usage (Orca): " + "; ".join(parts), file=sys.stderr)
+        pick = dict(quotas=quotas, threshold=threshold, band=band)
 
         if role == "implement":
             complexity = parse_spec_tag(spec, "COMPLEXITY", "MEDIUM").upper()
@@ -271,7 +321,7 @@ def run_with_fallback(
             if failures:
                 effort = "medium" if effort == "low" else "high"
 
-            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=(state.get("last_impl_provider") or None) if failures else None)
+            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=(state.get("last_impl_provider") or None) if failures else None, **pick)
             agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "IMPLEMENT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
@@ -295,7 +345,7 @@ def run_with_fallback(
             target_tier = 1 if risk == "HIGH" else 2
             effort = "high" if risk == "HIGH" else "medium"
 
-            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=last_impl or None)
+            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=last_impl or None, **pick)
             agent = override_agent or parse_spec_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "AUDIT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
@@ -500,11 +550,12 @@ def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool
         if head.returncode != 0:
             print("ERROR: Cannot read HEAD. The repo needs at least one commit before dispatch.", file=sys.stderr)
             sys.exit(1)
-        state = {"ticket": handoff_path.stem.replace("handoff_", ""), "base_sha": head.stdout.strip(), "spec": text,
+        state = {"ticket": handoff_path.stem.replace("handoff_", ""), "base_sha": head.stdout.strip(), "spec": text, "tags": spec_tags(text),
                  "failures": 0, "status": "ACTIVE", "last_impl_provider": "", "history": [{"event": "created", "at": now_iso()}]}
         print(f"[Dispatch] Froze the spec and BASE_SHA {state['base_sha'][:12]} in {state_path(handoff_path)}")
     if refresh_spec:
         state["spec"] = text
+        state["tags"] = spec_tags(text)
         state["history"].append({"event": "spec_refreshed", "at": now_iso()})
         print("[Dispatch] Spec refreshed from the current handoff.")
     if reset:

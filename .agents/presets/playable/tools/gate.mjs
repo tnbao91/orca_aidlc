@@ -31,8 +31,11 @@ function resolveSpec(args) {
         let text = spec;
         if (text === null) {
             if (!fs.existsSync(args.handoff)) throw new Error(`handoff '${args.handoff}' not found`);
-            console.log(`NOTE: no dispatcher state at ${file}; using the live handoff (dispatch has not frozen it yet)`);
             text = fs.readFileSync(args.handoff, 'utf8');
+            if (/^## (IMPLEMENTATION REPORT|AUDIT VERDICT|GATE FEEDBACK|VERIFY FEEDBACK)\b/m.test(text)) {
+                throw new Error(`${path.basename(args.handoff)} already has worker output but dispatch has no frozen spec for it; tags cannot be trusted`);
+            }
+            console.log(`NOTE: no dispatcher state at ${file}; using the live handoff (dispatch has not frozen it yet)`);
         }
         const spec2 = parseSpecText(text);
         if (spec2.preset !== 'playable') throw new Error(`handoff has PRESET: '${spec2.preset}', expected 'playable'`);

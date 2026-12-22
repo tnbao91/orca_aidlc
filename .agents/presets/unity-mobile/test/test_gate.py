@@ -109,6 +109,8 @@ class UnityProject:
         if test:
             write(self.root / "Assets/Tests/ComboTests.cs", "using NUnit.Framework;\nnamespace Game.Tests { public class ComboTests { [Test] public void Next() { Assert.AreEqual(2, Combo.Next(1)); } } }\n")
 
+    env: dict = {}
+
     def handoff(self, extra="", allowed=("Assets/Game/Combo.cs", "Assets/Tests/ComboTests.cs")):
         h = self.root / ".agents" / "handoff_s_test_T01.md"
         listed = "\n".join(f"- `{a}`" for a in allowed)
@@ -118,7 +120,8 @@ class UnityProject:
 
     def gate(self, mode="", extra="", allowed=None, args=()):
         h = self.handoff(extra, allowed) if allowed is not None else self.handoff(extra)
-        env = dict(os.environ, UNITY_EDITOR=str(HERE / "fake_unity.py"), FAKE_UNITY_MODE=mode, PYTHONDONTWRITEBYTECODE="1")
+        env = dict(os.environ, UNITY_EDITOR=str(HERE / "fake_unity.py"), FAKE_UNITY_MODE=mode, PYTHONDONTWRITEBYTECODE="1", UWT="off")
+        env.update(self.env)
         res = subprocess.run(
             [sys.executable, str(self.root / ".agents/presets/unity-mobile/tools/gate.py"), "--handoff", str(h), "--base", self.base, *args],
             cwd=self.root, capture_output=True, text=True, env=env,
@@ -324,6 +327,99 @@ class GateTest(unittest.TestCase):
         res = subprocess.run([sys.executable, str(self.r / ".agents/presets/unity-mobile/tools/gate.py"), "--handoff", str(h), "--base", self.p.base], cwd=self.r, capture_output=True, text=True, env=env)
         self.assertEqual(res.returncode, 1)
         self.assertIn("FAIL SPEC", res.stdout)
+
+
+FAKE_UWT = """#!/usr/bin/env bash
+# Fake uwt: records its arguments, then acts by FAKE_UWT_MODE.
+echo "$@" >> "$FAKE_UWT_LOG"
+case "$FAKE_UWT_MODE" in
+  ok) mkdir -p Library && echo golden > Library/from-uwt
+      echo '{"status":"ok","command":"hydrate","value":{"action":"hydrated","library":"uwt","foreign_build_state":""}}' ;;
+  no_golden) echo '{"status":"error","exit":2,"reason":"no_golden","message":"run seed"}'; exit 2 ;;
+esac
+"""
+
+
+class UwtTest(unittest.TestCase):
+    def setUp(self):
+        self.p = UnityProject()
+        self.r = self.p.root
+        self.p.add_feature()
+        self.log = self.r.parent / (self.r.name + "-uwt.log")
+        script = self.r.parent / (self.r.name + "-uwt.sh")
+        script.write_text(FAKE_UWT)
+        script.chmod(0o755)
+        self.script = script
+
+    def tearDown(self):
+        self.p.close()
+        for f in (self.log, self.script):
+            f.unlink(missing_ok=True)
+
+    def run_gate(self, mode):
+        self.p.env = {"UWT": str(self.script), "FAKE_UWT_MODE": mode, "FAKE_UWT_LOG": str(self.log)}
+        return self.p.gate()
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_hydrates_empty_library(self):
+        shutil.rmtree(self.r / "Library", ignore_errors=True)
+        rc, out = self.run_gate("ok")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.calls(), [f"hydrate {self.r.resolve()} --json"])
+        self.assertTrue((self.r / "Library/from-uwt").exists())
+        self.assertIn("uwt hydrate gave Library/", out)
+
+    def test_failure_falls_back(self):
+        shutil.rmtree(self.r / "Library", ignore_errors=True)
+        rc, out = self.run_gate("no_golden")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("uwt hydrate failed (no_golden)", out)
+        self.assertIn("UNITY GATE PASSED", out)
+
+    def test_existing_library_left_alone(self):
+        write(self.r / "Library/ArtifactDB", "x", meta=False)
+        rc, out = self.run_gate("ok")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.calls(), [])
+
+    def test_not_installed(self):
+        shutil.rmtree(self.r / "Library", ignore_errors=True)
+        self.p.env = {"UWT": "off"}
+        rc, out = self.p.gate()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("uwt is not installed", out)
+
+
+class TamperTest(unittest.TestCase):
+    def test_tags_any_case_and_snapshot(self):
+        sys.path.insert(0, str(REPO / ".agents" / "scripts"))
+        import aidlc_state as a
+
+        spec = "PRESET: unity-mobile\nTESTS: EDITMODE\n\n## Allowed Files\n- `x`\n"
+        tags = a.spec_tags(spec)
+        self.assertEqual(tags["PRESET"], "unity-mobile")
+        self.assertEqual(a.handoff_tamper(spec + "\n## IMPLEMENTATION REPORT\nTests: 5 passed\nBuild: ok\n", spec, tags), [])
+        hits = a.handoff_tamper(spec + "\n## IMPLEMENTATION REPORT\nbuild: android\nAssets: Resources\n", spec, tags)
+        self.assertEqual(len(hits), 2, hits)
+        self.assertTrue(a.handoff_tamper(spec, spec, dict(tags, TESTS="PLAYMODE")))
+
+    def test_gate_refuses_worker_output_without_state(self):
+        p = UnityProject()
+        try:
+            p.add_feature()
+            h = p.handoff()
+            h.write_text(h.read_text() + "\n## IMPLEMENTATION REPORT\nDone.\nASSETS: resources\n")
+            env = dict(os.environ, UNITY_EDITOR=str(HERE / "fake_unity.py"))
+            res = subprocess.run([sys.executable, str(p.root / ".agents/presets/unity-mobile/tools/gate.py"), "--handoff", str(h), "--base", p.base], cwd=p.root, capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("tags cannot be trusted", res.stderr)
+            res = subprocess.run([sys.executable, ".agents/scripts/check_slop.py", "--handoff", str(h), "--base", p.base], cwd=p.root, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("[NO STATE]", res.stderr)
+        finally:
+            p.close()
 
 
 class SlopHookTest(unittest.TestCase):

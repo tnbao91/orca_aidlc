@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from aidlc_state import handoff_tamper, load_state, parse_spec_tag
+from aidlc_state import handoff_tamper, has_worker_output, load_state, parse_spec_tag
+from code_scan import structural_hits
 
 BANNED_PATTERNS = [
     (r":\s*any\b|\bas\s+any\b", "Type escape ('any') is forbidden"),
@@ -120,6 +121,24 @@ def protected_violation(f: str, allowed_files: set[str], preset_protected: tuple
         return f"[PROTECTED CONFIG] Tooling/config file changed without being listed in Allowed Files: '{f}'"
     return None
 
+DEFAULT_MAX_BINARY_KB = 2048
+
+def max_binary_kb() -> int:
+    try:
+        return int(json.loads(Path(".agents/routing.json").read_text("utf-8")).get("max_binary_file_kb", DEFAULT_MAX_BINARY_KB))
+    except (OSError, ValueError, TypeError):
+        return DEFAULT_MAX_BINARY_KB
+
+def is_binary(file_path: str, base: str) -> bool:
+    tracked = subprocess.run(["git", "ls-files", "--error-unmatch", file_path], capture_output=True).returncode == 0
+    if tracked:
+        out = subprocess.run(["git", "diff", "--numstat", base, "--", file_path], capture_output=True, text=True).stdout
+    else:
+        if not Path(file_path).exists():
+            return False
+        out = subprocess.run(["git", "diff", "--no-index", "--numstat", "--", os.devnull, file_path], capture_output=True, text=True).stdout
+    return out.startswith("-\t-\t")
+
 def get_added_lines(file_path: str, base: str) -> list[tuple[int, str]]:
     p = Path(file_path)
     is_untracked = subprocess.run(
@@ -182,7 +201,7 @@ def main():
     tamper: list[str] = []
     if state:
         spec_text = state["spec"]
-        tamper = handoff_tamper(live_text, spec_text)
+        tamper = handoff_tamper(live_text, spec_text, state.get("tags"))
         base_arg = state["base_sha"]
         if args.base and args.base != base_arg:
             fatal.append(f"[BAD BASE] --base {args.base} differs from the dispatcher's base {base_arg}.")
@@ -191,6 +210,8 @@ def main():
         base_arg = args.base or ""
         if args.require_state:
             fatal.append("[NO STATE] Dispatch has no frozen spec for this ticket.")
+        elif has_worker_output(live_text):
+            fatal.append("[NO STATE] The handoff already has worker output but dispatch has no frozen spec for it; tags cannot be trusted.")
     allowed_files, max_lines = parse_spec(spec_text)
     preset, preset_errors = load_preset_rules(spec_text)
     fatal.extend(preset_errors)
@@ -237,6 +258,12 @@ def main():
         if f.startswith("public/assets/"):
             continue
 
+        if is_binary(f, base):
+            size = Path(f).stat().st_size if Path(f).exists() else 0
+            if size > max_binary_kb() * 1024:
+                errors.append(f"[BINARY TOO LARGE] '{f}' is {size // 1024} KB, over the {max_binary_kb()} KB limit for binary files outside public/assets/.")
+            continue
+
         added = get_added_lines(f, base)
         total_added_lines += len(added)
 
@@ -244,14 +271,25 @@ def main():
             ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".cpp"
         }
 
+        rules = [(re.compile(pattern), msg, "GATE VIOLATION") for pattern, msg in BANNED_PATTERNS + SECURITY_PATTERNS]
+        rules += [(regex, msg, f"PRESET {preset['name'].upper()}") for regex, msg, prefixes in preset.get("banned", []) if not prefixes or f.startswith(prefixes)]
+        reported: set[tuple[int, int]] = set()
         for line_no, content in added:
             stripped = content.strip()
-            for pattern, msg in BANNED_PATTERNS + SECURITY_PATTERNS:
-                if re.search(pattern, stripped):
-                    errors.append(f"[GATE VIOLATION] {f}:{line_no} -> {msg} | Code: `{stripped[:80]}`")
-            for regex, msg, prefixes in preset.get("banned", []):
-                if (not prefixes or f.startswith(prefixes)) and regex.search(stripped):
-                    errors.append(f"[PRESET {preset['name'].upper()}] {f}:{line_no} -> {msg} | Code: `{stripped[:80]}`")
+            for idx, (regex, msg, label) in enumerate(rules):
+                if regex.search(stripped):
+                    reported.add((idx, line_no))
+                    errors.append(f"[{label}] {f}:{line_no} -> {msg} | Code: `{stripped[:80]}`")
+        added_numbers = {n for n, _ in added}
+        if added and Path(f).exists():
+            text = Path(f).read_text("utf-8", errors="ignore")
+            for idx, first, last, snippet in structural_hits(text, Path(f).suffix.lower(), [r[0] for r in rules]):
+                span = range(first, last + 1)
+                if not added_numbers.intersection(span) or any((idx, n) in reported for n in span):
+                    continue
+                regex, msg, label = rules[idx]
+                where = f"{first}-{last}" if last > first else str(first)
+                errors.append(f"[{label}] {f}:{where} -> {msg} (split across lines) | Code: `{snippet[:80]}`")
 
             if is_code_file and COMMENT_LINE_PATTERN.match(stripped):
                 if not re.search(r"https?://", stripped):

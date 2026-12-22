@@ -1,0 +1,102 @@
+{
+  "id": "00000000-0000-0000-0000-000000000000",
+  "ok": true,
+  "result": {
+    "claude": {
+      "accounts": [],
+      "activeAccountId": null
+    },
+    "rateLimits": {
+      "claude": {
+        "provider": "claude",
+        "session": {
+          "usedPercent": 7,
+          "windowMinutes": 300,
+          "resetsAt": 4102444800000
+        },
+        "weekly": {
+          "usedPercent": 24,
+          "windowMinutes": 10080,
+          "resetsAt": 4102444800000
+        },
+        "fableWeekly": null,
+        "monthly": null,
+        "status": "ok",
+        "error": null,
+        "planType": "pro"
+      },
+      "codex": {
+        "provider": "codex",
+        "session": null,
+        "weekly": null,
+        "error": "Codex not signed in",
+        "status": "unavailable"
+      },
+      "antigravity": {
+        "provider": "antigravity",
+        "session": {
+          "usedPercent": 0,
+          "windowMinutes": 300,
+          "resetsAt": 4102444800000
+        },
+        "weekly": {
+          "usedPercent": 99,
+          "windowMinutes": 10080,
+          "resetsAt": 4102444800000
+        },
+        "buckets": [
+          {
+            "id": "gemini-weekly",
+            "name": "Gemini Models \u00b7 Weekly",
+            "group": "Gemini Models",
+            "usedPercent": 99,
+            "windowMinutes": 10080,
+            "resetsAt": 4102444800000
+          },
+          {
+            "id": "gemini-5h",
+            "name": "Gemini Models \u00b7 Five Hour",
+            "group": "Gemini Models",
+            "usedPercent": 0,
+            "windowMinutes": 300,
+            "resetsAt": 4102444800000
+          },
+          {
+            "id": "3p-weekly",
+            "name": "Claude and GPT models \u00b7 Weekly",
+            "group": "Claude and GPT models",
+            "usedPercent": 0,
+            "windowMinutes": 10080,
+            "resetsAt": null
+          },
+          {
+            "id": "3p-5h",
+            "name": "Claude and GPT models \u00b7 Five Hour",
+            "group": "Claude and GPT models",
+            "usedPercent": 0,
+            "windowMinutes": 300,
+            "resetsAt": null
+          }
+        ],
+        "status": "ok",
+        "error": null,
+        "usageMetadata": {
+          "account": {
+            "id": "fake-account-id",
+            "email": "user@example.com"
+          }
+        }
+      },
+      "deepseek": {
+        "provider": "deepseek",
+        "session": null,
+        "weekly": null,
+        "monthly": null,
+        "prepaidBalance": null,
+        "status": "unavailable",
+        "error": null
+      },
+      "deepseekApiKeyConfigured": false
+    }
+  }
+}

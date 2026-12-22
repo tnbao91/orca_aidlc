@@ -19,6 +19,13 @@ jobs:
             exit 1
           fi
 
+      - name: Gate script tests
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          python3 .agents/scripts/test_check_slop.py
+          python3 .agents/scripts/test_quota.py
+
       - name: Setup Node.js (if package.json exists)
         if: hashFiles('package.json') != ''
         uses: actions/setup-node@v4

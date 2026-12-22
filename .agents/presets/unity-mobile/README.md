@@ -65,7 +65,23 @@ python3 .agents/presets/unity-mobile/tools/gate.py --project . --platforms andro
 
 ## Worktrees
 
-Each Orca worktree has its own `Library/`, so the first gate run in a new worktree re-imports the project. Unity cannot open one project twice: keep your own Editor on a different worktree than the one tickets run in, or close it while the gate runs.
+Each Orca worktree starts with an empty `Library/`, so without help the first gate run in a new worktree re-imports the whole project. Unity cannot open one project twice: keep your own Editor on a different worktree than the one tickets run in, or close it while the gate runs.
+
+### Faster worktrees with uwt (optional)
+
+[unity-worktree-cow](https://github.com/Unity-Technologies/unity-worktree-cow) (`uwt`) is a tool from Unity Technologies that keeps one snapshot of the project and its `Library/` (the golden) and gives each worktree a copy-on-write clone of it. On APFS the clone takes seconds and shares disk blocks until a file changes, and Unity then imports only the few assets that differ. It is not part of this repository and has its own license (Unity Companion License).
+
+When a worktree's `Library/` is empty, the gate runs `uwt hydrate <worktree> --json` before it starts Unity. If uwt is not installed, or `hydrate` fails (no golden yet, an Editor holds the project, another volume), the gate prints a note and Unity imports the project as before; the gate never fails for that. The output goes to `uwt-hydrate.log` in the ticket's evidence folder.
+
+Once per project, on the Mac:
+
+1. Install uwt in the Unity project's repository by following its README (for example `npx skills add Unity-Technologies/unity-worktree-cow`), and commit the skill folder so every worktree has it.
+2. Close the Unity Editor, open the project's main checkout, and commit every change, `ProjectSettings/ProjectVersion.txt` included. The project must have been opened once so its `Library/` is imported.
+3. Run `uwt doctor` to check that the volume can clone, then `uwt seed` to take the golden. Keep the repository and the Orca worktrees on the same APFS volume.
+
+Re-run `uwt seed` after a Unity upgrade or when the main branch has moved far from the golden. The gate finds uwt in `.agents/skills/`, `.claude/skills/` or `.github/skills/` of the worktree or the main checkout, then `uwt` on `PATH`. Set `UWT` to the script's path to choose one, or `UWT=off` to skip it.
+
+A cloned worktree still compiles every script assembly on its first open (36 to 104 seconds in uwt's own measurements).
 
 ## Tests
 
