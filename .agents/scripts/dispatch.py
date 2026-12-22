@@ -3,7 +3,6 @@ import datetime
 import json
 import hashlib
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -12,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 ROUTING_FILE = Path(".agents/routing.json")
 ORCA_CONFIG_FILE = Path(".orca/config.json")
-BIN_TO_ORCA_AGENT = {"claude": "claude", "codex": "codex", "agy": "antigravity", "dsh": "dsh"}
+EFFORT_ORDER = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 QUOTA_TOKENS = ("quota", "rate limit", "rate_limit", "usage limit", "429", "capacity")
 
 def load_routing() -> dict:
@@ -24,10 +23,19 @@ def parse_tag(text: str, key: str, default: str = "") -> str:
 
 def get_available_catalog(cfg: dict, excluded_providers: set[str]) -> list[dict]:
     providers_cfg = cfg["providers"]
-    return [
-        item for item in cfg["catalog"]
-        if providers_cfg.get(item["provider"], False) and item["provider"] not in excluded_providers
-    ]
+    agents = load_orca_agents()
+    available = []
+    for item in cfg["catalog"]:
+        if not providers_cfg.get(item["provider"], False) or item["provider"] in excluded_providers:
+            continue
+        entry = agents.get(item["agent"], {})
+        if not entry.get("orca_agent") or not entry.get("model"):
+            if item["agent"] not in _warned:
+                _warned.add(item["agent"])
+                print(f"[Dispatch] Skipping '{item['agent']}': {entry.get('unavailable', 'no orca_agent/model in .orca/config.json')}", file=sys.stderr)
+            continue
+        available.append(item)
+    return available
 
 def is_deepseek_peak(cfg: dict) -> bool:
     sched = cfg["schedule"]
@@ -96,19 +104,38 @@ def run_gate(handoff_path: Path, base_sha: str) -> bool:
         )
     return res.returncode == 0
 
-def resolve_launch(agent_name: str) -> tuple[str, str, str]:
-    agents = json.loads(ORCA_CONFIG_FILE.read_text("utf-8"))["orchestration"]["agents"]
-    entry = agents.get(agent_name)
+_warned: set[str] = set()
+
+def load_orca_agents() -> dict:
+    return json.loads(ORCA_CONFIG_FILE.read_text("utf-8"))["orchestration"]["agents"]
+
+def resolve_launch(agent_name: str) -> tuple[str, str, str, list[str]]:
+    entry = load_orca_agents().get(agent_name)
     if not entry:
         print(f"ERROR: Agent '{agent_name}' is not defined in {ORCA_CONFIG_FILE}.", file=sys.stderr)
         sys.exit(1)
-    tokens = shlex.split(entry["command_template"].replace("{effort}", "x"))
-    orca_agent = BIN_TO_ORCA_AGENT.get(Path(tokens[0]).name)
-    model = tokens[tokens.index("--model") + 1] if "--model" in tokens[:-1] else ""
-    if not orca_agent or not model:
-        print(f"ERROR: Cannot map '{agent_name}' ({entry['command_template']}) to an Orca --agent and --model.", file=sys.stderr)
+    if not entry.get("orca_agent") or not entry.get("model"):
+        reason = entry.get("unavailable", "it has no orca_agent/model")
+        print(f"ERROR: Agent '{agent_name}' cannot be launched: {reason}", file=sys.stderr)
         sys.exit(1)
-    return orca_agent, model, entry["provider"]
+    return entry["orca_agent"], entry["model"], entry["provider"], list(entry.get("efforts", []))
+
+def fit_effort(agent_name: str, requested: str, supported: list[str], explicit: bool) -> str | None:
+    if not supported or requested in supported:
+        return requested if supported else None
+    if explicit:
+        print(f"ERROR: Effort '{requested}' is not supported by '{agent_name}' (supported: {', '.join(supported)}).", file=sys.stderr)
+        sys.exit(1)
+    rank = {lvl: i for i, lvl in enumerate(EFFORT_ORDER)}
+    want = rank.get(requested, rank["medium"])
+    known = [lvl for lvl in supported if lvl in rank]
+    if not known:
+        print(f"ERROR: Cannot map effort '{requested}' onto '{agent_name}' (supported: {', '.join(supported)}).", file=sys.stderr)
+        sys.exit(1)
+    higher = [lvl for lvl in known if rank[lvl] > want]
+    chosen = min(higher, key=rank.get) if higher else max(known, key=rank.get)
+    print(f"[Dispatch] '{agent_name}' has no '{requested}' effort; using '{chosen}'.", file=sys.stderr)
+    return chosen
 
 def count_section(handoff_path: Path, heading: str) -> int:
     if not handoff_path.exists():
@@ -209,8 +236,9 @@ def run_with_fallback(
 
             chosen = pick_best_candidate(candidates, target_tier, domain, preferred)
             agent = override_agent or parse_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
-            effort = (override_effort or parse_tag(spec, "IMPLEMENT_EFFORT", "") or effort).lower()
-            orca_agent, model, provider = resolve_launch(agent)
+            explicit_effort = override_effort or parse_tag(spec, "IMPLEMENT_EFFORT", "")
+            orca_agent, model, provider, efforts = resolve_launch(agent)
+            effort = fit_effort(agent, (explicit_effort or effort).lower(), efforts, bool(explicit_effort))
             update_handoff_meta(handoff_path, "LAST_IMPL_PROVIDER", provider)
             heading = "## IMPLEMENTATION REPORT"
 
@@ -232,8 +260,9 @@ def run_with_fallback(
 
             chosen = pick_best_candidate(candidates, target_tier, domain, preferred, exclude_provider=last_impl or None)
             agent = override_agent or parse_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
-            effort = (override_effort or parse_tag(spec, "AUDIT_EFFORT", "") or effort).lower()
-            orca_agent, model, provider = resolve_launch(agent)
+            explicit_effort = override_effort or parse_tag(spec, "AUDIT_EFFORT", "")
+            orca_agent, model, provider, efforts = resolve_launch(agent)
+            effort = fit_effort(agent, (explicit_effort or effort).lower(), efforts, bool(explicit_effort))
             if last_impl and provider == last_impl:
                 print(f"[Dispatch] WARNING: auditor '{agent}' uses the same provider as the implementer ({provider}).", file=sys.stderr)
             heading = "## AUDIT VERDICT"
@@ -253,7 +282,8 @@ def run_with_fallback(
             "--spec", task_prompt,
             "--task-title", f"{role} {ticket}",
             "--worktree", "current",
-            "--agent", orca_agent, "--model", model, "--effort", effort,
+            "--agent", orca_agent, "--model", model,
+            *(["--effort", effort] if effort else []),
             "--json",
         ]
 

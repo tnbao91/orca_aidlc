@@ -4,55 +4,166 @@
     "agents": {
       "carbon": {
         "command_template": "agy --model gemini-4-carbon --thinking {effort}",
-        "provider": "google"
+        "provider": "google",
+        "orca_agent": "antigravity",
+        "model": "gemini-4-carbon",
+        "efforts": [
+          "low",
+          "medium",
+          "high"
+        ]
       },
       "neon": {
         "command_template": "agy --model gemini-4-neon --thinking {effort}",
-        "provider": "google"
+        "provider": "google",
+        "orca_agent": "antigravity",
+        "model": "gemini-4-neon",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
       },
       "helium": {
         "command_template": "agy --model gemini-4-helium --thinking {effort}",
-        "provider": "google"
+        "provider": "google",
+        "orca_agent": "antigravity",
+        "model": "gemini-helium",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
       },
       "fable": {
         "command_template": "claude --model fable --effort {effort} -p",
-        "provider": "anthropic"
+        "provider": "anthropic",
+        "orca_agent": "claude",
+        "model": "claude-fable-5-2",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
       },
       "opus": {
         "command_template": "claude --model opus --effort {effort} -p",
-        "provider": "anthropic"
+        "provider": "anthropic",
+        "orca_agent": "claude",
+        "model": "claude-opus-5-6",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
       },
       "sonnet": {
         "command_template": "claude --model sonnet --effort {effort} -p",
-        "provider": "anthropic"
+        "provider": "anthropic",
+        "orca_agent": "claude",
+        "model": "claude-sonnet-5-6",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
       },
       "haiku": {
         "command_template": "claude --model haiku --effort {effort} -p",
-        "provider": "anthropic"
+        "provider": "anthropic",
+        "orca_agent": "claude",
+        "model": "claude-haiku-5-5",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
       },
       "astra": {
         "command_template": "codex --model astra -c model_reasoning_effort={effort} --full-auto",
-        "provider": "openai"
+        "provider": "openai",
+        "orca_agent": "codex",
+        "model": "gpt-6.3-astra",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra",
+          "persistent"
+        ]
       },
       "sol": {
         "command_template": "codex --model sol -c model_reasoning_effort={effort} --full-auto",
-        "provider": "openai"
+        "provider": "openai",
+        "orca_agent": "codex",
+        "model": "gpt-6.2-sol",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ]
       },
       "terra": {
         "command_template": "codex --model terra -c model_reasoning_effort={effort} --full-auto",
-        "provider": "openai"
+        "provider": "openai",
+        "orca_agent": "codex",
+        "model": "gpt-6.1-terra",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ]
       },
       "luna": {
         "command_template": "codex --model luna -c model_reasoning_effort={effort} --full-auto",
-        "provider": "openai"
+        "provider": "openai",
+        "orca_agent": "codex",
+        "model": "gpt-6-luna",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
       },
       "deepseek-pro": {
         "command_template": "dsh --model deepseek-v4-pro --reasoning-effort {effort} --profile acp",
-        "provider": "deepseek"
+        "provider": "deepseek",
+        "orca_agent": "dsh",
+        "model": "",
+        "efforts": [],
+        "unavailable": "No deepseek-v4-pro model in `orca agent models` on this host (Dec 22). Set a model id or remove this agent."
       },
       "deepseek-flash": {
         "command_template": "dsh --model deepseek-flash --reasoning-effort {effort} --profile acp",
-        "provider": "deepseek"
+        "provider": "deepseek",
+        "orca_agent": "dsh",
+        "model": "[\"deepseek-official\",\"deepseek-v4-flash\"]",
+        "efforts": [
+          "off",
+          "low",
+          "high",
+          "max"
+        ]
       }
     }
   }

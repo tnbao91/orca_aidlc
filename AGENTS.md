@@ -45,7 +45,7 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
 
 3. **Dispatch Independent Implementer Worker:**
    - Run: `python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_<session_id>_<ticket_id>.md`
-   - Pass optional `--agent` / `--effort` CLI flags if the user explicitly requested a specific model for this run.
+   - Pass optional `--agent` / `--effort` CLI flags if the user explicitly requested a specific model for this run. `--agent` names an agent in `.orca/config.json`; each agent there lists its Orca `orca_agent`, exact `model` id and supported `efforts` (from `orca agent models --json`). An explicit effort the model does not support exits `1`; a routed effort is moved to the nearest supported level.
    - The implementer must pass BOTH the Verification Command and `.agents/scripts/check_slop.py` (exit code 0).
    - `dispatch.py` writes `BASE_SHA` into the handoff on the first implement run and re-runs `check_slop.py` itself after the worker finishes. Act on its exit code:
      - `0`: worker finished and the gate passed. Go to Step 4.
