@@ -9,6 +9,9 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+sys.dont_write_bytecode = True
+from aidlc_state import MAX_FAILURES, load_state, parse_spec_tag, save_state, state_digest, state_path
+
 ROUTING_FILE = Path(".agents/routing.json")
 ORCA_CONFIG_FILE = Path(".orca/config.json")
 EFFORT_ORDER = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -16,10 +19,6 @@ QUOTA_TOKENS = ("quota", "rate limit", "rate_limit", "usage limit", "429", "capa
 
 def load_routing() -> dict:
     return json.loads(ROUTING_FILE.read_text("utf-8"))
-
-def parse_tag(text: str, key: str, default: str = "") -> str:
-    match = re.search(rf"{key}:\s*([A-Za-z0-9_-]+)", text, re.IGNORECASE)
-    return match.group(1) if match else default
 
 def get_available_catalog(cfg: dict, excluded_providers: set[str]) -> list[dict]:
     providers_cfg = cfg["providers"]
@@ -66,32 +65,9 @@ def pick_best_candidate(
 
     return sorted(tier_pool, key=score)[0]
 
-def update_handoff_meta(handoff_path: Path, key: str, value: str):
-    if not handoff_path.exists():
-        return
-    text = handoff_path.read_text("utf-8")
-    pattern = rf"^{key}:.*$"
-    if re.search(pattern, text, flags=re.MULTILINE):
-        text = re.sub(pattern, f"{key}: {value}", text, flags=re.MULTILINE)
-    else:
-        text = f"{key}: {value}\n" + text
-    handoff_path.write_text(text, encoding="utf-8")
-
-def ensure_base_sha(handoff_path: Path, spec: str) -> str:
-    existing = parse_tag(spec, "BASE_SHA", "")
-    if existing:
-        return existing
-    res = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
-    if res.returncode != 0:
-        print("ERROR: Cannot read HEAD. The repo needs at least one commit before dispatch.", file=sys.stderr)
-        sys.exit(1)
-    sha = res.stdout.strip()
-    update_handoff_meta(handoff_path, "BASE_SHA", sha)
-    return sha
-
-def run_gate(handoff_path: Path, base_sha: str) -> bool:
+def run_gate(handoff_path: Path) -> tuple[bool, str]:
     res = subprocess.run(
-        [sys.executable, ".agents/scripts/check_slop.py", "--handoff", str(handoff_path), "--base", base_sha],
+        [sys.executable, ".agents/scripts/check_slop.py", "--handoff", str(handoff_path), "--require-state"],
         capture_output=True, text=True,
     )
     sys.stdout.write(res.stdout)
@@ -102,7 +78,36 @@ def run_gate(handoff_path: Path, base_sha: str) -> bool:
             "its changes are not here; implement workers must run in the Lead's worktree.",
             file=sys.stderr,
         )
-    return res.returncode == 0
+    return res.returncode == 0, res.stderr
+
+def append_to_handoff(handoff_path: Path, text: str) -> None:
+    with handoff_path.open("a", encoding="utf-8") as fh:
+        fh.write(text)
+
+def latest_verdict(handoff_path: Path) -> str:
+    text = handoff_path.read_text("utf-8")
+    body = text.rsplit("## AUDIT VERDICT", 1)[-1]
+    first = next((ln.strip() for ln in body.splitlines()[1:] if ln.strip()), "")
+    if "AUDIT PASSED" in first.upper():
+        return "passed"
+    if "AUDIT FAILED" in first.upper():
+        return "failed"
+    return ""
+
+def record_failure(handoff_path: Path, state: dict, reason: str, ok_code: int) -> None:
+    state["failures"] = state.get("failures", 0) + 1
+    state["history"].append({"event": "failure", "reason": reason, "failures": state["failures"], "at": now_iso()})
+    if state["failures"] >= MAX_FAILURES:
+        state["status"] = "BLOCKED"
+        save_state(handoff_path, state)
+        print(f"[Dispatch] BLOCKED: {state['failures']} failed attempts ({reason}). Ask the user how to proceed.", file=sys.stderr)
+        sys.exit(6)
+    save_state(handoff_path, state)
+    print(f"[Dispatch] Failed attempt {state['failures']}/{MAX_FAILURES} ({reason}). The next implement run escalates one tier.", file=sys.stderr)
+    sys.exit(ok_code)
+
+def now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 _warned: set[str] = set()
 
@@ -199,23 +204,21 @@ def run_with_fallback(
     cfg: dict,
     role: str,
     handoff_path: Path,
-    spec: str,
+    state: dict,
     override_agent: str | None,
     override_effort: str | None,
 ):
+    spec = state["spec"]
+    base_sha = state["base_sha"]
+    failures = state.get("failures", 0)
     excluded_providers: set[str] = set()
     sub_providers = cfg["schedule"]["subscription_providers"]
     payg_providers = cfg["schedule"]["payg_providers"]
     preferred = (sub_providers + payg_providers) if (role == "audit" or is_deepseek_peak(cfg)) else (payg_providers + sub_providers)
-    base_sha = ensure_base_sha(handoff_path, spec) if role == "implement" else parse_tag(spec, "BASE_SHA", "")
     timeout_s = float(cfg.get("worker_timeout_minutes", 60)) * 60
     poll_s = float(cfg.get("worker_poll_seconds", 15))
     ticket = handoff_path.stem.replace("handoff_", "")
     max_attempts = 4
-
-    if role == "audit" and not base_sha:
-        print("ERROR: No BASE_SHA in the handoff. Run the implement role first.", file=sys.stderr)
-        sys.exit(1)
 
     for attempt in range(max_attempts):
         candidates = get_available_catalog(cfg, excluded_providers)
@@ -224,43 +227,42 @@ def run_with_fallback(
             sys.exit(2 if excluded_providers else 1)
 
         if role == "implement":
-            complexity = parse_tag(spec, "COMPLEXITY", "MEDIUM").upper()
-            domain = parse_tag(spec, "DOMAIN", "BACKEND").upper()
+            complexity = parse_spec_tag(spec, "COMPLEXITY", "MEDIUM").upper()
+            domain = parse_spec_tag(spec, "DOMAIN", "BACKEND").upper()
             rule = cfg["complexity_map"].get(complexity, cfg["complexity_map"]["MEDIUM"])
-            target_tier = rule["target_tier"]
+            target_tier = max(1, rule["target_tier"] - failures)
             effort = rule["effort"]
-
-            if "## AUDIT FEEDBACK" in spec:
-                target_tier = max(1, target_tier - 1)
+            if failures:
                 effort = "medium" if effort == "low" else "high"
 
             chosen = pick_best_candidate(candidates, target_tier, domain, preferred)
-            agent = override_agent or parse_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
-            explicit_effort = override_effort or parse_tag(spec, "IMPLEMENT_EFFORT", "")
+            agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
+            explicit_effort = override_effort or parse_spec_tag(spec, "IMPLEMENT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
             effort = fit_effort(agent, (explicit_effort or effort).lower(), efforts, bool(explicit_effort))
-            update_handoff_meta(handoff_path, "LAST_IMPL_PROVIDER", provider)
             heading = "## IMPLEMENTATION REPORT"
 
             task_prompt = (
-                f"Read {handoff_path} and docs/ARCHITECTURE.md. If ## AUDIT FEEDBACK exists, fix ONLY those items. "
+                f"Read {handoff_path} and docs/ARCHITECTURE.md. If the handoff has a ## GATE FEEDBACK section or a "
+                "## AUDIT VERDICT starting with AUDIT FAILED after the last ## IMPLEMENTATION REPORT, fix ONLY those items. "
                 "Otherwise execute all steps strictly within Allowed Files. Use .agents/scripts/media_gen.py if assets are needed. "
                 "If VISUAL_REVIEW: REQUIRED is set, run Playwright E2E via .agents/scripts/e2e_runner.mjs saving video and screenshots "
                 "to the ticket's evidence folder (even on failure). "
-                f"Run the Verification Command AND `python3 .agents/scripts/check_slop.py --handoff {handoff_path} --base {base_sha}` "
+                f"Run the Verification Command AND `python3 .agents/scripts/check_slop.py --handoff {handoff_path}` "
                 f"until BOTH exit with code 0, then append {heading} to {handoff_path}. "
+                "Only append to the handoff: never edit its earlier text or add `KEY: value` tag lines. "
                 f"If you cannot finish, still append {heading} saying why."
             )
         else:
-            risk = parse_tag(spec, "RISK", "MEDIUM").upper()
-            domain = parse_tag(spec, "DOMAIN", "BACKEND").upper()
-            last_impl = parse_tag(spec, "LAST_IMPL_PROVIDER", "")
+            risk = parse_spec_tag(spec, "RISK", "MEDIUM").upper()
+            domain = parse_spec_tag(spec, "DOMAIN", "BACKEND").upper()
+            last_impl = state.get("last_impl_provider", "")
             target_tier = 1 if risk == "HIGH" else 2
             effort = "high" if risk == "HIGH" else "medium"
 
             chosen = pick_best_candidate(candidates, target_tier, domain, preferred, exclude_provider=last_impl or None)
-            agent = override_agent or parse_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
-            explicit_effort = override_effort or parse_tag(spec, "AUDIT_EFFORT", "")
+            agent = override_agent or parse_spec_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
+            explicit_effort = override_effort or parse_spec_tag(spec, "AUDIT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
             effort = fit_effort(agent, (explicit_effort or effort).lower(), efforts, bool(explicit_effort))
             if last_impl and provider == last_impl:
@@ -270,9 +272,9 @@ def run_with_fallback(
             task_prompt = (
                 f"Read {handoff_path}, verify alignment with the latest versions of docs/PRD.md and docs/ARCHITECTURE.md, "
                 f"and inspect `git diff {base_sha}` plus untracked files ONLY for Allowed Files. "
-                "Do NOT edit, create, stage or commit any file other than appending to the handoff. "
+                "Do NOT edit, create, stage or commit any file other than appending to the handoff, and do not write `KEY: value` tag lines. "
                 "Verify unit/regression test coverage, security hygiene, and visual screenshots/videos if present. "
-                f"Append {heading} starting with AUDIT PASSED or AUDIT FAILED (with numbered fixes) to {handoff_path}."
+                f"Append {heading} whose first line is AUDIT PASSED or AUDIT FAILED (with numbered fixes) to {handoff_path}."
             )
 
         before = count_section(handoff_path, heading)
@@ -287,7 +289,10 @@ def run_with_fallback(
             "--json",
         ]
 
-        print(f"[Dispatch] Attempt={attempt + 1} Role={role.upper()} -> Agent='{agent}' ({orca_agent}/{model}, effort={effort}) | {handoff_path.name}")
+        print(
+            f"[Dispatch] Attempt={attempt + 1} Role={role.upper()} Tier={chosen['tier']} Failures={failures}/{MAX_FAILURES} "
+            f"-> Agent='{agent}' ({orca_agent}/{model}, effort={effort}) | {handoff_path.name}"
+        )
         start_res = subprocess.run(cmd, capture_output=True, text=True)
 
         if start_res.returncode != 0:
@@ -299,12 +304,22 @@ def run_with_fallback(
             print(start_res.stderr or start_res.stdout, file=sys.stderr)
             sys.exit(1)
 
+        state["history"].append({"event": "start", "role": role, "agent": agent, "provider": provider,
+                                 "tier": chosen["tier"], "effort": effort, "at": now_iso()})
+        if role == "implement":
+            state["last_impl_provider"] = provider
+        save_state(handoff_path, state)
+        state_before = state_digest(handoff_path)
+
         dispatch_id = dispatch_id_from(start_res.stdout)
         if not dispatch_id:
             print("[Dispatch] WARNING: no dispatch id in the worker-start receipt; waiting on the handoff only.", file=sys.stderr)
         print(f"[Dispatch] Worker started (dispatch={dispatch_id or 'unknown'}). Waiting for {heading} in {handoff_path.name}...")
         outcome = wait_for_worker(handoff_path, heading, before, dispatch_id, timeout_s, poll_s)
 
+        if state_digest(handoff_path) != state_before:
+            print(f"ERROR: The dispatcher state file {state_path(handoff_path)} changed while the worker ran. Not trusting this run.", file=sys.stderr)
+            sys.exit(1)
         if outcome == "timeout":
             if dispatch_id:
                 subprocess.run(["orca", "orchestration", "worker-stop", "--dispatch", dispatch_id, "--json"], capture_output=True, text=True)
@@ -323,16 +338,62 @@ def run_with_fallback(
             )
             sys.exit(1)
 
-        if role == "implement" and not run_gate(handoff_path, base_sha):
-            print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
-            sys.exit(3)
-        if role == "audit" and worktree_fingerprint() != snapshot:
+        if role == "implement":
+            passed, gate_err = run_gate(handoff_path)
+            if not passed:
+                print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
+                append_to_handoff(handoff_path, f"\n## GATE FEEDBACK (failed attempt {failures + 1})\n```\n{gate_err.strip()}\n```\n")
+                record_failure(handoff_path, state, "gate", 3)
+            return
+
+        if worktree_fingerprint() != snapshot:
             print("[Dispatch] The auditor changed files in the worktree. Its verdict cannot be trusted.", file=sys.stderr)
             sys.exit(4)
-        return
+        verdict = latest_verdict(handoff_path)
+        if verdict == "passed":
+            state["history"].append({"event": "audit_passed", "at": now_iso()})
+            save_state(handoff_path, state)
+            print("[Dispatch] AUDIT PASSED.")
+            return
+        if verdict == "failed":
+            record_failure(handoff_path, state, "audit", 5)
+        print("ERROR: The auditor's ## AUDIT VERDICT does not start with AUDIT PASSED or AUDIT FAILED.", file=sys.stderr)
+        sys.exit(1)
 
     print(f"ERROR: Gave up after {max_attempts} attempts; every try hit quota or rate limits.", file=sys.stderr)
     sys.exit(2)
+
+def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool) -> dict:
+    if not handoff_path.exists():
+        print(f"ERROR: Handoff '{handoff_path}' not found.", file=sys.stderr)
+        sys.exit(1)
+    text = handoff_path.read_text("utf-8")
+    state = load_state(handoff_path)
+    if state is None:
+        if role != "implement":
+            print("ERROR: No dispatcher state for this ticket. Run the implement role first.", file=sys.stderr)
+            sys.exit(1)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
+        if head.returncode != 0:
+            print("ERROR: Cannot read HEAD. The repo needs at least one commit before dispatch.", file=sys.stderr)
+            sys.exit(1)
+        state = {"ticket": handoff_path.stem.replace("handoff_", ""), "base_sha": head.stdout.strip(), "spec": text,
+                 "failures": 0, "status": "ACTIVE", "last_impl_provider": "", "history": [{"event": "created", "at": now_iso()}]}
+        print(f"[Dispatch] Froze the spec and BASE_SHA {state['base_sha'][:12]} in {state_path(handoff_path)}")
+    if refresh_spec:
+        state["spec"] = text
+        state["history"].append({"event": "spec_refreshed", "at": now_iso()})
+        print("[Dispatch] Spec refreshed from the current handoff.")
+    if reset:
+        state["failures"] = 0
+        state["status"] = "ACTIVE"
+        state["history"].append({"event": "reset", "at": now_iso()})
+        print("[Dispatch] Failure count and BLOCKED status reset.")
+    save_state(handoff_path, state)
+    if state.get("status") == "BLOCKED":
+        print(f"[Dispatch] BLOCKED after {state['failures']} failed attempts. Ask the user, then re-run with --reset.", file=sys.stderr)
+        sys.exit(6)
+    return state
 
 def main():
     parser = argparse.ArgumentParser(description="Adaptive 4-Tier Orca Worker Dispatcher")
@@ -340,12 +401,14 @@ def main():
     parser.add_argument("--handoff", required=True)
     parser.add_argument("--agent", default=None)
     parser.add_argument("--effort", default=None)
+    parser.add_argument("--refresh-spec", action="store_true", help="Lead only: re-freeze the spec after editing the handoff")
+    parser.add_argument("--reset", action="store_true", help="Lead only: clear the failure count and BLOCKED status")
     args = parser.parse_args()
 
     cfg = load_routing()
     handoff_path = Path(args.handoff)
-    spec = handoff_path.read_text("utf-8") if handoff_path.exists() else ""
-    run_with_fallback(cfg, args.role, handoff_path, spec, args.agent, args.effort)
+    state = prepare_state(args.role, handoff_path, args.refresh_spec, args.reset)
+    run_with_fallback(cfg, args.role, handoff_path, state, args.agent, args.effort)
 
 if __name__ == "__main__":
     main()
