@@ -149,15 +149,19 @@
         "command_template": "dsh --model deepseek-v4-pro --reasoning-effort {effort} --profile acp",
         "provider": "deepseek",
         "orca_agent": "dsh",
-        "model": "",
-        "efforts": [],
-        "unavailable": "No deepseek-v4-pro model in `orca agent models` on this host (Dec 22). Set a model id or remove this agent."
+        "model": "[\"deepseek-account\",\"deepseek-v4-pro\"]",
+        "efforts": [
+          "off",
+          "low",
+          "high",
+          "max"
+        ]
       },
       "deepseek-flash": {
         "command_template": "dsh --model deepseek-flash --reasoning-effort {effort} --profile acp",
         "provider": "deepseek",
         "orca_agent": "dsh",
-        "model": "[\"deepseek-official\",\"deepseek-v4-flash\"]",
+        "model": "[\"deepseek-account\",\"deepseek-flash\"]",
         "efforts": [
           "off",
           "low",
