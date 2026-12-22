@@ -92,3 +92,21 @@ jobs:
           name: playable-gate-evidence
           path: /tmp/sample-dist
           if-no-files-found: ignore
+
+  unity-mobile-preset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Unity mobile preset tests (fake Unity executable)
+        run: |
+          if [ -f .agents/presets/unity-mobile/test/test_gate.py ]; then
+            git config --global user.email ci@example.com
+            git config --global user.name ci
+            python3 .agents/presets/unity-mobile/test/test_gate.py
+          fi

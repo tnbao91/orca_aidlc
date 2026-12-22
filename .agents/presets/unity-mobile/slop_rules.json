@@ -1,0 +1,65 @@
+{
+  "description": "Extra check_slop.py rules for tickets with PRESET: unity-mobile. See docs/presets/unity-mobile/STANDARD.md.",
+  "protected_config": [
+    "ProjectSettings/",
+    "Packages/manifest.json",
+    "Packages/packages-lock.json",
+    "Packages/com.aidlc.gate/",
+    "Assets/csc.rsp",
+    ".gitattributes"
+  ],
+  "paired_suffixes": [
+    ".meta"
+  ],
+  "banned": [
+    {
+      "pattern": "\\bGameObject\\.Find(WithTag|GameObjectsWithTag)?\\s*\\(|\\bFindObjectsOfType\\b|\\bFindObjectOfType\\b|\\b(SendMessage|SendMessageUpwards|BroadcastMessage)\\s*\\(",
+      "message": "U8: slow string or scene-wide lookup; keep a reference, or call FindAnyObjectByType once at setup",
+      "paths": [
+        "Assets/"
+      ]
+    },
+    {
+      "pattern": "\\basync\\s+void\\b",
+      "message": "U8: async void loses exceptions; return Task or Awaitable",
+      "paths": [
+        "Assets/"
+      ]
+    },
+    {
+      "pattern": "\\.Result\\b|\\.Wait\\s*\\(\\s*\\)|\\bThread\\.Sleep\\s*\\(",
+      "message": "U8: blocks the main thread",
+      "paths": [
+        "Assets/"
+      ]
+    },
+    {
+      "pattern": "#\\s*pragma\\s+warning\\s+disable",
+      "message": "U8: do not hide compiler warnings",
+      "paths": [
+        "Assets/"
+      ]
+    },
+    {
+      "pattern": "\\bDebug\\.Break\\s*\\(|\\bEditorApplication\\.isPaused\\b",
+      "message": "U8: debug leftover",
+      "paths": [
+        "Assets/"
+      ]
+    },
+    {
+      "pattern": "\\bPlayerPrefs\\.DeleteAll\\s*\\(",
+      "message": "U8: wipes player data",
+      "paths": [
+        "Assets/"
+      ]
+    },
+    {
+      "pattern": "[\\[,]\\s*(Ignore|Explicit)\\b|\\bAssert\\.(Ignore|Inconclusive)\\s*\\(",
+      "message": "U6: ignored, inconclusive or explicit-only tests are not allowed",
+      "paths": [
+        "Assets/"
+      ]
+    }
+  ]
+}

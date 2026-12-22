@@ -1,8 +1,9 @@
 # Unity Mobile Game Standard
 
-- **Version:** `v0.1` (draft for review)
+- **Version:** `v0.2` (Unity 7, URP, Android and iOS, gate on the Mac agreed)
 - **Scope:** Mobile games built with the Unity engine for Android and iOS, developed through Express AI-DLC tickets.
-- **Status:** Rules and checks are agreed here first. The preset that enforces them (`.agents/presets/unity-mobile/`) comes after this is approved.
+- **Status:** Enforced by the preset in `.agents/presets/unity-mobile/` (see its README).
+- **Decisions:** Unity 7 (`7000.x`), URP, Android and iOS, minimum Android API set per project, gate runs on the Mac that runs dispatch (no CI).
 
 Store and engine requirements were checked on 2026-12-22. **O** marks an official source (Google, Apple, Unity). **K** marks a long-standing requirement that was not re-checked in this pass.
 
@@ -22,11 +23,12 @@ The game logic lives in C# and data, with scenes and prefabs as thin wiring. Tha
 
 The gate runs the real Unity Editor in batch mode on the machine that runs dispatch, against the ticket's worktree:
 
-1. Static checks on the diff and project files (U1 to U4, U7 to U13).
+1. Static checks on the diff and project files (U1 to U4, U7 to U13, U16).
 2. Script compilation (U5).
 3. EditMode tests, plus PlayMode tests when the ticket asks for them (U6).
-4. An Editor script that scans scenes and prefabs for missing scripts and broken references (U12).
+4. The preset's Editor package (`Packages/com.aidlc.gate`, installed once) scans scenes and prefabs for missing scripts and missing prefabs (U12).
 5. A player build, only when the ticket sets `BUILD` (U10, U11).
+6. A check that Unity did not rewrite `ProjectSettings/` or the package manifest while the gate ran (U2).
 
 ## 2. Rules
 
@@ -38,12 +40,14 @@ The project's Unity version is pinned in `ProjectSettings/ProjectVersion.txt`, a
 
 - **Check:** read `m_EditorVersion`, find that Editor (Unity Hub's default install path, or `UNITY_EDITOR` if set). Fail if it is missing, or if the file changed in the ticket without being listed.
 - **Check:** fail if the version is below the floor for Google Play's 16 KB page size support (U10): 6000.0.38f1 on Unity 6.0, any 6000.1 or later, or 2022.3.56f1 on 2022.3. (O, Unity)
+- **Check:** warn when the Editor is an alpha or beta. Unity 7 (`7000.0`) is in public alpha and due for release in early 2027, so store builds wait for its full release. (O, Unity)
 
 ### U2. Protected and generated files
 
 - **Protected, change only when listed in Allowed Files:** everything under `ProjectSettings/`, `Packages/manifest.json`, `Packages/packages-lock.json`, `Assets/csc.rsp`, `.gitattributes`.
 - **Never committed:** `Library/`, `Temp/`, `Obj/`, `Logs/`, `UserSettings/`, `Build/`, `Builds/`, `*.csproj`, `*.sln`, `.vs/`, `.idea/`.
-- **Check:** the preset's `slop_rules.json` protects the first list. The gate fails if any path from the second list is tracked or changed, or missing from `.gitignore`.
+- **Check:** the preset's `slop_rules.json` protects the first list. The gate fails if any path from the second list is tracked, or is not ignored by `.gitignore`.
+- **Check:** Unity sometimes rewrites settings when it opens a project. The gate hashes `ProjectSettings/`, `Packages/manifest.json` and `Packages/packages-lock.json` before running Unity and fails if they change, so those edits are committed on purpose, outside a ticket.
 
 ### U3. Meta files
 
@@ -67,8 +71,8 @@ All scripts compile with no errors. New code adds no compiler or analyzer warnin
 - **Check:**
   - Unity runs in batch mode on the worktree (`-batchmode -nographics -projectPath <worktree> -logFile <file> -quit`).
   - Fail on any `error CS` line or "Scripts have compiler errors" in the log.
-  - Warnings in the project's own assemblies (not packages) are compared with the base commit. Fail if the count grows.
-  - Microsoft's Unity analyzers (`Microsoft.Unity.Analyzers`) run as Roslyn analyzers, so Unity-specific mistakes show up as warnings too.
+  - Fail on any compiler or analyzer warning that points at a line the ticket added.
+  - Recommended project setup, not enforced: add Microsoft's Unity analyzers (`Microsoft.Unity.Analyzers`) as a Roslyn analyzer, so Unity-specific mistakes show up as warnings the gate then catches.
 
 ### U6. Tests
 
@@ -118,7 +122,7 @@ Gameplay numbers, such as speeds, costs, timers and level layouts, live in Scrip
 | Scripting backend | IL2CPP | K |
 | Target architectures | ARM64 (64-bit required) | K |
 | Target API level | 36 or higher, set explicitly, not "highest installed" | O, Google Play: required for new apps and updates since 31 August 2026 |
-| Minimum API level | Agreed per project, at least what the Unity version supports (Unity 6.7: API 26) | O, Unity |
+| Minimum API level | Set per project, explicitly (not 0), and at least what the Unity version supports (Unity 6.7: API 26) | O, Unity |
 | 16 KB page size | Every `.so` in the bundle aligned to 16 KB | O, Google Play: required since 1 November 2025 for apps targeting Android 15+ |
 | Managed stripping | Medium or higher | Proposal |
 | Development build | Off for release builds | Proposal |
@@ -142,8 +146,9 @@ Gameplay numbers, such as speeds, costs, timers and level layouts, live in Scrip
 - The agent changes a scene, prefab, material, animation or animator controller only when the ticket lists it in Allowed Files. Binary art is never changed.
 - After any change, no scene or prefab may have a missing script or a broken reference.
 - **Check:**
-  - The preset's Editor script runs with `-executeMethod`. It opens every scene in Build Settings and every prefab under `Assets/`, and fails on a missing script, a missing prefab, or a serialized reference that points to a deleted asset.
-  - Changed `.unity` and `.prefab` files must still parse as Unity YAML.
+  - The preset's Editor package runs with `-executeMethod`. It opens every enabled scene in Build Settings and every prefab under `Assets/`, and fails on a missing script or a missing prefab.
+  - In every changed scene, prefab or other YAML asset, each `guid:` reference must point to an asset the project, its packages or the Editor knows. A reference to a deleted script or asset fails.
+  - Changed `.unity`, `.prefab` and other YAML assets must be text YAML.
   - A changed binary file (`.png`, `.psd`, `.fbx`, `.wav` and similar) fails, because art stays with the user.
 
 ### U13. Packages and SDKs
@@ -168,9 +173,15 @@ The gate cannot measure these without a device, so they are manual pre-release c
 - Each Orca worktree has its own `Library/`, so the first gate run in a new worktree re-imports the whole project, which can take many minutes. A Unity Accelerator (cache server) shortens it.
 - Unity cannot open one project twice. The gate fails with a clear message when `Temp/UnityLockfile` shows that an Editor already has the worktree open. Keep your own Editor on a different worktree than the one tickets run in.
 
+### U16. Render pipeline
+
+The project uses URP.
+
+- **Check:** `Packages/manifest.json` depends on `com.unity.render-pipelines.universal`, and a pipeline asset is assigned in Graphics Settings or a Quality level. Fail otherwise.
+
 ## 3. Ticket fields
 
-A Unity ticket's handoff adds:
+A Unity ticket's handoff adds (template: `.agents/presets/unity-mobile/templates/handoff_unity.md`):
 
 ```
 PRESET: unity-mobile
@@ -190,10 +201,7 @@ ASSETS: none | resources | addressables
 
 ## 5. Open questions
 
-1. **Unity version:** which version does the game use? It sets U1's floor and the minimum Android API.
-2. **Render pipeline:** URP (usual for new mobile games) or Built-in? The preset adds pipeline-specific checks, such as the URP asset settings, only for the chosen one.
-3. **Platforms and minimum Android API:** Android only, or Android and iOS? Which minimum Android API (the draft proposes the Unity version's own minimum)?
-4. **Where the gate runs:** only on your Mac, where Unity and its license already are, or also on GitHub CI? CI needs a Unity license stored as a GitHub secret, which is your decision.
+1. **Unity 7 is a pre-release:** the preset's Editor package and batch-mode calls are written against Unity APIs that have been stable for years, but Unity 7 is in alpha and nothing here has run on it yet. Run `gate.py --selftest` on the Mac once (see the preset README); it creates a throwaway project, compiles the package, runs a test and checks the scan. Fix anything it reports before the first ticket.
 
 ## 6. Sources
 
@@ -203,3 +211,4 @@ ASSETS: none | resources | addressables
 - Unity Android requirements: [Android requirements and compatibility](https://docs.unity.com/en-us/engine/6000.7/manual/platform-specific/android/introducing/requirements-and-compatibility)
 - Apple: [Upcoming requirements](https://developer.apple.com/news/upcoming-requirements/?id=04282026a)
 - Unity Test Framework command line: [Reference: command line](https://docs.unity.com/en-us/engine/6000.3/manual/programming-environment/test-framework-introduction/reference-command-line)
+- Unity 7: [Unity 7 is here (public alpha)](https://discussions.unity.com/t/unity-7-is-here/1738415), [Unity 6.7 LTS is now available](https://unity.com/blog/unity-6.7-lts-is-now-available) (Unity 7 expected early 2027)
