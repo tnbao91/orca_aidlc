@@ -47,10 +47,16 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
    - Run: `python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_<session_id>_<ticket_id>.md`
    - Pass optional `--agent` / `--effort` CLI flags if the user explicitly requested a specific model for this run.
    - The implementer must pass BOTH the Verification Command and `.agents/scripts/check_slop.py` (exit code 0).
+   - `dispatch.py` writes `BASE_SHA` into the handoff on the first implement run and re-runs `check_slop.py` itself after the worker finishes. Act on its exit code:
+     - `0`: worker finished and the gate passed. Go to Step 4.
+     - `1`: dispatch or worker error. Do NOT audit. Report the error to the user.
+     - `2`: every attempt hit quota or rate limits. Do NOT audit and do NOT retry right away. Tell the user which providers were exhausted.
+     - `3`: worker finished but the gate failed when dispatch re-ran it. Do NOT audit. Copy the gate errors under `## AUDIT FEEDBACK` in the handoff and re-run Step 3. This counts toward the 2 retries in Step 4.
 
 4. **Dispatch Isolated Auditor Worker:**
    - Run: `python3 .agents/scripts/dispatch.py --role audit --handoff .agents/handoff_<session_id>_<ticket_id>.md`
    - Cross-provider independence is enforced automatically by `dispatch.py`.
+   - A non-zero exit means no verdict was written: exit `2` (quota) as in Step 3, any other code as an error to report. Never treat a missing verdict as `AUDIT PASSED`.
    - **If `AUDIT FAILED`:** Re-run Step 3 up to 2 retries (auto-escalating model tier & effort), then re-audit. If still failing after 2 retries, mark ticket `"BLOCKED"` in `docs/BOARD.json` and ask the user for guidance.
    - **If `AUDIT PASSED`:**
      - If `VISUAL_REVIEW: REQUIRED`: Set status to `"PENDING_USER_REVIEW"` in `docs/BOARD.json` and present the screenshot/video paths in `.agents/evidence_<session_id>_<ticket_id>/` to the user. Wait for explicit user approval before marking `"DONE"` and deleting both `handoff` and `evidence`.

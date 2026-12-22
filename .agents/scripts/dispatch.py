@@ -118,6 +118,12 @@ def run_gate(handoff_path: Path, base_sha: str) -> bool:
     )
     sys.stdout.write(res.stdout)
     sys.stderr.write(res.stderr)
+    if "No source code changes detected." in res.stderr:
+        print(
+            "[Dispatch] The gate saw no changes in this worktree. If the worker ran in a separate worktree, "
+            "its changes are not here; implement workers must run in the Lead's worktree.",
+            file=sys.stderr,
+        )
     return res.returncode == 0
 
 def run_with_fallback(
