@@ -56,7 +56,8 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
 4. **Dispatch Isolated Auditor Worker:**
    - Run: `python3 .agents/scripts/dispatch.py --role audit --handoff .agents/handoff_<session_id>_<ticket_id>.md`
    - Cross-provider independence is enforced automatically by `dispatch.py`.
-   - A non-zero exit means no verdict was written: exit `2` (quota) as in Step 3, any other code as an error to report. Never treat a missing verdict as `AUDIT PASSED`.
+   - Both workers run in this worktree (`--worktree current`), so the auditor sees the implementer's uncommitted diff. `dispatch.py` waits until the worker appends its section to the handoff (`## IMPLEMENTATION REPORT` or `## AUDIT VERDICT`) and exits `1` if that does not happen within `worker_timeout_minutes` (default 60) in `.agents/routing.json`.
+   - A non-zero exit means no usable verdict: exit `2` (quota) as in Step 3, exit `4` means the auditor changed files in the worktree (report it to the user and do not trust the verdict), any other code is an error to report. Never treat a missing verdict as `AUDIT PASSED`.
    - **If `AUDIT FAILED`:** Re-run Step 3 up to 2 retries (auto-escalating model tier & effort), then re-audit. If still failing after 2 retries, mark ticket `"BLOCKED"` in `docs/BOARD.json` and ask the user for guidance.
    - **If `AUDIT PASSED`:**
      - If `VISUAL_REVIEW: REQUIRED`: Set status to `"PENDING_USER_REVIEW"` in `docs/BOARD.json` and present the screenshot/video paths in `.agents/evidence_<session_id>_<ticket_id>/` to the user. Wait for explicit user approval before marking `"DONE"` and deleting both `handoff` and `evidence`.
