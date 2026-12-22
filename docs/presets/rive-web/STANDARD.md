@@ -1,10 +1,10 @@
 # Rive Web Standard
 
-- **Version:** `v0.2` (app stack agreed: plain HTML and JavaScript, built with esbuild)
+- **Version:** `v0.3` (checked against the real Rive CLI 1.16.0: it saves a `.riv` only when you publish, so app tickets play published files)
 - **Scope:** web apps whose animation and interactive UI are Rive scenes, built 100% by agents: the scenes are written as text with the Rive CLI (RML, Luau scripts, shaders, imported SVG), and the app that loads them is plain web code. No Rive Editor step.
 - **Status:** Draft. Nothing enforces it yet; the gate comes after this standard is agreed.
 
-Rive facts below were checked on 2026-12-22 against Rive's own docs and the `@rive-app` packages on npm (version 2.61.0). Where a point is not settled by those sources, [Open questions](#7-open-questions) says so.
+Rive facts below were checked on 2026-12-22 against Rive's own docs, the `@rive-app` packages on npm (version 2.61.0) and Rive CLI 1.16.0 itself, including the documentation it ships. Where a point is not settled by those sources, [Open questions](#7-open-questions) says so.
 
 ## 1. Project model
 
@@ -25,9 +25,9 @@ A ticket is one of two kinds, set by its `RIVE_TICKET` tag:
 | Kind | The agent edits | The gate checks |
 | --- | --- | --- |
 | `scene` | `rive/<scene>/` only | R2, R3, R4 (the scene side), R10 |
-| `app` | `app/` only | R4 (the app side), R5 to R9 |
+| `app` | `app/` only | R4 (the app side), R5 to R9, R11 |
 
-A change that needs both is two tickets, scene first, so the app always builds against a scene that already passes.
+A change that needs both is two tickets, scene first, so the app always builds against a scene that already passes. Between them, you look at the scene's screenshots and publish it (R11), because the Rive CLI saves a `.riv` file only when a signed-in user publishes.
 
 ## 2. Rules
 
@@ -103,15 +103,16 @@ A change that needs both is two tickets, scene first, so the app always builds a
 
 ### R11. Publishing, signing and the Free plan
 
-- **Who publishes:** you, on a signed-in machine: `rive rive/<scene> --publish`, then commit the file to `public/rive/`. Publishing needs a browser sign-in, which CI cannot do, so it is never a ticket step.
-- **Why it matters:** the web runtime refuses unsigned scripts. A scene with scripts built with `--once` (unsigned) loads and plays nothing, so only a published file can ship.
+- **Who publishes:** you, on a signed-in machine: `rive rive/<scene> --publish` writes `rive/<scene>/build/<scene>.riv`, which you commit as `public/rive/<scene>.riv`. Publishing needs a browser sign-in, so it is never a ticket step.
+- **Why it matters:** the Rive CLI keeps every other build in memory (`--verify`, `--test`, `--screenshot`); 1.16.0 removed `--once`. So the published file is the only `.riv` there is, and the app's browser test plays it. The web runtime also refuses unsigned scripts, so a scene with Luau scripts plays only once published. A scene with no scripts skips Rive's signing service, but still needs the publish step to be written.
+- **Check:** an app ticket fails when a scene that `names.js` uses has no file in `public/rive/`, and warns when `rive/<scene>/` changed after that file was last committed.
 - **Free plan:** on Free, exported files carry a Rive splash screen, and the CLI says `--publish` may add a watermark; a clean file needs Cadet or higher. Free allows 50 publishes and pushes a month per Workspace; builds, checks and screenshots do not count.
 - **Check:** none can remove or hide the splash, and the agent never tries.
 
 ### R12. CI and secrets
 
-- **CI:** the Rive CLI runs on Linux x86_64. CI installs it, turns off its usage analytics (`rive analytics off`) and runs R2, R3 and R4 signed out.
-- **Secrets:** no Rive login, session or token in the repository or CI.
+- **CI:** the Rive CLI runs on Linux x86_64, and renders screenshots without a GPU through EGL and Mesa. CI installs a pinned version (1.16.0, SHA-256 from Rive's Homebrew cask), turns off its usage analytics (`rive analytics off`) and runs R2, R3 and R4 signed out.
+- **Secrets:** no Rive login, session or token in the repository or CI. Rive also accepts a workspace API key (`RIVE_API_KEY`) for publishing from CI; this standard does not use it, because each publish counts against the Free plan's 50 a month.
 
 ## 3. Ticket fields
 
@@ -127,12 +128,12 @@ A change that needs both is two tickets, scene first, so the app always builds a
 
 1. Scope and R1 on the diff.
 2. Scene ticket: `--verify`, `--test`, `inspect`, screenshots and bench (R2 to R4, R10).
-3. App ticket: package and renderer checks (R5), the names check against every scene's contract (R4), then a runtime test in headless Chromium against an unsigned `--once` build of each scene: no outside requests (R6), lifecycle (R7), load and FPS (R8), accessibility and reduced motion (R9).
+3. App ticket: package and renderer checks (R5), the names check against every scene's contract (R4), the published files (R11), then a runtime test in headless Chromium against those files: no outside requests (R6), lifecycle (R7), load and FPS (R8), accessibility and reduced motion (R9).
 
 ## 5. Manual checks before release
 
 - **Look:** review the screenshots in the evidence folder, or run `rive rive/<scene>` for the live preview.
-- **Publish:** publish the signed `.riv` (R11) and commit it.
+- **Publish:** after each scene ticket, publish the scene (R11) and commit the file, before the app ticket that uses it.
 - **Real devices:** open the app on a real phone, especially with `webgl2`.
 
 ## 6. Out of scope for v0.1
@@ -141,8 +142,11 @@ Platforms other than the web (Unity, iOS, Android, Flutter, React Native), the R
 
 ## 7. Open questions
 
-1. **Unsigned builds in CI:** Rive's docs say unsigned scripts do not run in the web runtime, but do not say whether an unsigned scene with no scripts plays. The gate's runtime test depends on it, and it is checked when the gate is built. If it does not play, the app runtime test runs against the published files in `public/rive/` instead.
-2. **CLI install on CI:** Rive installs the CLI with a script from `releases.rive.app` (or Homebrew on the Mac). The gate pins a CLI version.
+None for now. Answered while building the gate:
+
+1. **App stack:** plain HTML and JavaScript, bundled with esbuild.
+2. **Unsigned builds in CI:** the CLI saves no `.riv` without publishing, so CI checks scenes from source and app tickets play the published files (R11).
+3. **CLI install on CI:** a pinned release from `releases.rive.app`, checked against its SHA-256.
 
 ## 8. Sources
 
@@ -152,6 +156,7 @@ Platforms other than the web (Unity, iOS, Android, Flutter, React Native), the R
 - Rive CLI examples (headless and CI): https://rive.app/docs/cli/examples.md
 - Rive CLI monthly allowance: https://rive.app/docs/cli/monthly-allowance.md
 - Rive CLI with agents: https://rive.app/docs/cli/agents.md
+- Rive CLI 1.16.0's own documentation (`rive docs publishing`), and the CLI itself
 - Canvas vs WebGL2: https://rive.app/docs/runtimes/web/canvas-vs-webgl
 - Preloading WASM: https://rive.app/docs/runtimes/web/preloading-wasm.md
 - Web data binding: https://rive.app/docs/runtimes/web/data-binding.md
