@@ -1,13 +1,19 @@
 import argparse
 import datetime
 import json
+import hashlib
 import re
+import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 ROUTING_FILE = Path(".agents/routing.json")
+ORCA_CONFIG_FILE = Path(".orca/config.json")
+BIN_TO_ORCA_AGENT = {"claude": "claude", "codex": "codex", "agy": "antigravity", "dsh": "dsh"}
+QUOTA_TOKENS = ("quota", "rate limit", "429", "exceeded", "capacity")
 
 def load_routing() -> dict:
     return json.loads(ROUTING_FILE.read_text("utf-8"))
@@ -126,6 +132,62 @@ def run_gate(handoff_path: Path, base_sha: str) -> bool:
         )
     return res.returncode == 0
 
+def resolve_launch(agent_name: str) -> tuple[str, str, str]:
+    agents = json.loads(ORCA_CONFIG_FILE.read_text("utf-8"))["orchestration"]["agents"]
+    entry = agents.get(agent_name)
+    if not entry:
+        print(f"ERROR: Agent '{agent_name}' is not defined in {ORCA_CONFIG_FILE}.", file=sys.stderr)
+        sys.exit(1)
+    tokens = shlex.split(entry["command_template"].replace("{effort}", "x"))
+    orca_agent = BIN_TO_ORCA_AGENT.get(Path(tokens[0]).name)
+    model = tokens[tokens.index("--model") + 1] if "--model" in tokens[:-1] else ""
+    if not orca_agent or not model:
+        print(f"ERROR: Cannot map '{agent_name}' ({entry['command_template']}) to an Orca --agent and --model.", file=sys.stderr)
+        sys.exit(1)
+    return orca_agent, model, entry["provider"]
+
+def count_section(handoff_path: Path, heading: str) -> int:
+    if not handoff_path.exists():
+        return 0
+    return len(re.findall(rf"^{re.escape(heading)}\b", handoff_path.read_text("utf-8"), flags=re.MULTILINE))
+
+def wait_for_section(handoff_path: Path, heading: str, before: int, timeout_s: float, poll_s: float) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if count_section(handoff_path, heading) > before:
+            return True
+        time.sleep(poll_s)
+    return count_section(handoff_path, heading) > before
+
+def worktree_fingerprint() -> str:
+    h = hashlib.sha256()
+    h.update(subprocess.check_output(["git", "rev-parse", "HEAD"]))
+    h.update(subprocess.check_output(["git", "diff", "HEAD", "--binary"]))
+    untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"]).split(b"\0")
+    for name in sorted(n for n in untracked if n):
+        h.update(name)
+        path = Path(name.decode())
+        if path.is_file():
+            h.update(path.read_bytes())
+    return h.hexdigest()
+
+def dispatch_id_from(stdout: str) -> str:
+    try:
+        data = json.loads(stdout)
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    stack = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key in ("dispatchId", "dispatch_id"):
+                if isinstance(node.get(key), str):
+                    return node[key]
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return ""
+
 def run_with_fallback(
     cfg: dict,
     role: str,
@@ -139,7 +201,14 @@ def run_with_fallback(
     payg_providers = cfg["schedule"]["payg_providers"]
     preferred = (sub_providers + payg_providers) if (role == "audit" or is_deepseek_peak(cfg)) else (payg_providers + sub_providers)
     base_sha = ensure_base_sha(handoff_path, spec) if role == "implement" else parse_tag(spec, "BASE_SHA", "")
+    timeout_s = float(cfg.get("worker_timeout_minutes", 60)) * 60
+    poll_s = float(cfg.get("worker_poll_seconds", 15))
+    ticket = handoff_path.stem.replace("handoff_", "")
     max_attempts = 4
+
+    if role == "audit" and not base_sha:
+        print("ERROR: No BASE_SHA in the handoff. Run the implement role first.", file=sys.stderr)
+        sys.exit(1)
 
     for attempt in range(max_attempts):
         candidates = get_available_catalog(cfg, excluded_providers)
@@ -161,8 +230,9 @@ def run_with_fallback(
             chosen = pick_best_candidate(candidates, target_tier, domain, preferred)
             agent = override_agent or parse_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
             effort = (override_effort or parse_tag(spec, "IMPLEMENT_EFFORT", "") or effort).lower()
-            provider = chosen["provider"]
+            orca_agent, model, provider = resolve_launch(agent)
             update_handoff_meta(handoff_path, "LAST_IMPL_PROVIDER", provider)
+            heading = "## IMPLEMENTATION REPORT"
 
             task_prompt = (
                 f"Read {handoff_path} and docs/ARCHITECTURE.md. If ## AUDIT FEEDBACK exists, fix ONLY those items. "
@@ -170,9 +240,9 @@ def run_with_fallback(
                 "If VISUAL_REVIEW: REQUIRED is set, run Playwright E2E via .agents/scripts/e2e_runner.mjs saving video and screenshots "
                 "to the ticket's evidence folder (even on failure). "
                 f"Run the Verification Command AND `python3 .agents/scripts/check_slop.py --handoff {handoff_path} --base {base_sha}` "
-                f"until BOTH exit with code 0, then append ## IMPLEMENTATION REPORT to {handoff_path}."
+                f"until BOTH exit with code 0, then append {heading} to {handoff_path}. "
+                f"If you cannot finish, still append {heading} saying why."
             )
-            cmd = ["orca", "orchestration", "worker-start", "--agent", agent, "--var", f"effort={effort}", "--task", task_prompt]
         else:
             risk = parse_tag(spec, "RISK", "MEDIUM").upper()
             domain = parse_tag(spec, "DOMAIN", "BACKEND").upper()
@@ -183,34 +253,56 @@ def run_with_fallback(
             chosen = pick_best_candidate(candidates, target_tier, domain, preferred, exclude_provider=last_impl or None)
             agent = override_agent or parse_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
             effort = (override_effort or parse_tag(spec, "AUDIT_EFFORT", "") or effort).lower()
-            provider = chosen["provider"]
+            orca_agent, model, provider = resolve_launch(agent)
+            if last_impl and provider == last_impl:
+                print(f"[Dispatch] WARNING: auditor '{agent}' uses the same provider as the implementer ({provider}).", file=sys.stderr)
+            heading = "## AUDIT VERDICT"
 
             task_prompt = (
                 f"Read {handoff_path}, verify alignment with the latest versions of docs/PRD.md and docs/ARCHITECTURE.md, "
-                "and inspect git diff ONLY for Allowed Files. Do NOT edit source code. Verify unit/regression test coverage, "
-                "security hygiene, and visual screenshots/videos if present. "
-                f"Append ## AUDIT VERDICT starting with AUDIT PASSED or AUDIT FAILED (with numbered fixes) to {handoff_path}."
+                f"and inspect `git diff {base_sha}` plus untracked files ONLY for Allowed Files. "
+                "Do NOT edit, create, stage or commit any file other than appending to the handoff. "
+                "Verify unit/regression test coverage, security hygiene, and visual screenshots/videos if present. "
+                f"Append {heading} starting with AUDIT PASSED or AUDIT FAILED (with numbered fixes) to {handoff_path}."
             )
-            cmd = ["orca", "orchestration", "worker-start", "--agent", agent, "--var", f"effort={effort}", "--isolated", "--task", task_prompt]
 
-        print(f"[Dispatch] Attempt={attempt + 1} Role={role.upper()} -> Agent='{agent}' (effort={effort}) | {handoff_path.name}")
+        before = count_section(handoff_path, heading)
+        snapshot = worktree_fingerprint() if role == "audit" else ""
+        cmd = [
+            "orca", "orchestration", "worker-start",
+            "--spec", task_prompt,
+            "--task-title", f"{role} {ticket}",
+            "--worktree", "current",
+            "--agent", orca_agent, "--model", model, "--effort", effort,
+            "--json",
+        ]
+
+        print(f"[Dispatch] Attempt={attempt + 1} Role={role.upper()} -> Agent='{agent}' ({orca_agent}/{model}, effort={effort}) | {handoff_path.name}")
         start_res = subprocess.run(cmd, capture_output=True, text=True)
-        wait_res = subprocess.run(["orca", "orchestration", "worker-wait"], capture_output=True, text=True) if start_res.returncode == 0 else start_res
 
-        if start_res.returncode == 0 and wait_res.returncode == 0:
-            if role == "implement" and not run_gate(handoff_path, base_sha):
-                print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
-                sys.exit(3)
-            return
+        if start_res.returncode != 0:
+            combined = f"{start_res.stdout}\n{start_res.stderr}".lower()
+            if any(tok in combined for tok in QUOTA_TOKENS) and not override_agent:
+                print(f"[Dispatch] Provider '{provider}' hit quota/rate limit. Auto-falling back...", file=sys.stderr)
+                excluded_providers.add(provider)
+                continue
+            print(start_res.stderr or start_res.stdout, file=sys.stderr)
+            sys.exit(1)
 
-        combined_err = f"{start_res.stderr}\n{wait_res.stderr}".lower()
-        if any(tok in combined_err for tok in ("quota", "rate limit", "429", "exceeded", "capacity")) and not override_agent:
-            print(f"[Dispatch] Provider '{provider}' hit quota/rate limit. Auto-falling back...", file=sys.stderr)
-            excluded_providers.add(provider)
-            continue
+        dispatch_id = dispatch_id_from(start_res.stdout)
+        print(f"[Dispatch] Worker started (dispatch={dispatch_id or 'unknown'}). Waiting for {heading} in {handoff_path.name}...")
+        if not wait_for_section(handoff_path, heading, before, timeout_s, poll_s):
+            hint = f" Check it with: orca orchestration worker-show --dispatch {dispatch_id}" if dispatch_id else ""
+            print(f"ERROR: Worker did not append {heading} within {timeout_s / 60:g} min.{hint}", file=sys.stderr)
+            sys.exit(1)
 
-        print(wait_res.stderr or start_res.stderr, file=sys.stderr)
-        sys.exit(1)
+        if role == "implement" and not run_gate(handoff_path, base_sha):
+            print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
+            sys.exit(3)
+        if role == "audit" and worktree_fingerprint() != snapshot:
+            print("[Dispatch] The auditor changed files in the worktree. Its verdict cannot be trusted.", file=sys.stderr)
+            sys.exit(4)
+        return
 
     print(f"ERROR: Gave up after {max_attempts} attempts; every try hit quota or rate limits.", file=sys.stderr)
     sys.exit(2)
