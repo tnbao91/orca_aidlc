@@ -101,5 +101,8 @@
       "effort": "high"
     }
   },
+  "orca_usage": true,
+  "quota_threshold_percent": 90,
+  "quota_band_percent": 10,
   "max_binary_file_kb": 2048
 }
