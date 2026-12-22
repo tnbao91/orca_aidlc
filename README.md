@@ -239,11 +239,26 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 
 ## Known limits
 
+Core workflow:
+
 - **The state file can still be edited by a worker.** Workers have a shell in the same worktree, so a worker could edit `.git/aidlc-state/`. Dispatch notices only if the file changes while it is watching that worker.
 - **The dispatch id key is unverified.** Dispatch reads it as `dispatchId`/`dispatch_id` from `worker-start --json`, which has not been confirmed on a real run yet. Without it, dispatch still works by waiting for the handoff section, but it cannot detect `worker_done` or stop a timed-out worker.
-- **`VERIFY_CMD` runs without a shell.** Pipes, `&&` and environment-variable expansion do not work in the line itself; put them in a package script.
+- **Quota detection is a text match.** A provider is put on cooldown when Orca's start error or the worker's output contains one of a few words ("quota", "rate limit", "usage limit", "429", "capacity"). A stop worded differently counts as an error (exit `1`), and a worker that ends without its report while its output merely mentions one of those words is treated as a quota stop.
 - **Rotation counts dispatches, not tokens.** A long ticket and a short one count the same. Two dispatches started at the same moment may both pick the same provider, because the count is recorded only after a worker starts.
 - **One dispatch per worktree.** The lock stops a second dispatch in the same worktree. Concurrent Leads need their own worktrees, and their uncommitted work would still mix if they shared one.
+- **`VERIFY_CMD` runs without a shell.** Pipes, `&&`, `~` and environment-variable expansion do not work in the line itself; put them in a package script.
+
+The hard gate:
+
+- **Checks are per-line patterns, not a parser.** `check_slop.py` scans each added line with regular expressions, so a banned call split across lines, or built from strings at runtime, is not caught. The auditor is the backstop.
+- **New binary files are read as text.** A new file outside `public/assets/` is scanned and counted line by line even when it is binary, which can inflate `MAX_NET_LINES` or raise false hits. Keep generated media in `public/assets/`.
+- **Preset tags are matched in upper case only.** `PRESET`, `RENDER`, `NETWORKS`, `OPTIONAL`, `PLATFORMS`, `TESTS`, `BUILD` and `ASSETS` count as tampering only when a worker appends them in upper case, so report lines like `Tests: 5 passed` stay allowed. Dispatch and the preset gates read the frozen spec either way.
+
+Media and presets:
+
+- **`media_gen.py` has not run against a live BytePlus account.** The image, video, audio and TTS request formats follow BytePlus ModelArk's documentation but are unverified.
+- **Playable preset:** the runtime checks need Playwright's Chromium and WebKit on the machine that runs the gate. Each network's own test tool (Mintegral's especially) and real devices stay manual.
+- **Unity mobile preset:** the gate has run only against a fake Unity executable; `gate.py --selftest` on the Mac is its first real run. Unity 7 is still a pre-release, the gate runs on the Mac only (no CI), each new worktree re-imports `Library/`, and the gate stops while an Editor has the same worktree open.
 
 ## Security notes
 
