@@ -14,9 +14,28 @@ SPEC_KEYS = (
     "IMPLEMENT_AGENT", "IMPLEMENT_EFFORT", "AUDIT_AGENT", "AUDIT_EFFORT", "VERIFY_CMD",
 )
 PRESET_KEYS = ("PRESET", "RENDER", "NETWORKS", "OPTIONAL", "PLATFORMS", "TESTS", "BUILD", "ASSETS")
+ALL_TAG_KEYS = SPEC_KEYS + PRESET_KEYS
+REPORT_HEADINGS = re.compile(r"^## (IMPLEMENTATION REPORT|AUDIT VERDICT|GATE FEEDBACK|VERIFY FEEDBACK)\b", re.MULTILINE)
+
+
+def _word_list(*words: str) -> re.Pattern:
+    word = "|".join(words)
+    return re.compile(rf"^(?:{word})(?:\s*,\s*(?:{word}))*$", re.IGNORECASE)
+
+
+PRESET_TAG_VALUES = {
+    "PRESET": re.compile(r"^[a-z0-9_-]+$", re.IGNORECASE),
+    "RENDER": _word_list("canvas2d", "webgl2d", "3d"),
+    "NETWORKS": _word_list("applovin", "unity", "liftoff", "meta", "moloco", "mintegral", "google", "tiktok"),
+    "OPTIONAL": _word_list("none", "endcard", "tutorial", "retry", "timer"),
+    "PLATFORMS": _word_list("android", "ios"),
+    "TESTS": _word_list("editmode", "playmode"),
+    "BUILD": _word_list("none", "android", "ios"),
+    "ASSETS": _word_list("none", "resources", "addressables"),
+}
 DISPATCHER_KEYS = ("BASE_SHA", "LAST_IMPL_PROVIDER", "ATTEMPT", "FAILURES", "TIER", "STATUS")
 TAG_LINE = re.compile(rf"^\s*({'|'.join(SPEC_KEYS + DISPATCHER_KEYS)})\s*:", re.MULTILINE | re.IGNORECASE)
-PRESET_TAG_LINE = re.compile(rf"^\s*({'|'.join(PRESET_KEYS)})\s*:", re.MULTILINE)
+PRESET_TAG_LINE = re.compile(rf"^\s*({'|'.join(PRESET_KEYS)})\s*:\s*(.*?)\s*$", re.MULTILINE | re.IGNORECASE)
 
 def ticket_id(handoff_path: Path) -> str:
     return Path(handoff_path).stem.replace("handoff_", "", 1)
@@ -49,15 +68,31 @@ def parse_spec_tag(spec: str, key: str, default: str = "") -> str:
     match = re.search(rf"^\s*{key}:\s*([A-Za-z0-9_-]+)", spec, re.IGNORECASE | re.MULTILINE)
     return match.group(1) if match else default
 
-def handoff_tamper(live_text: str, frozen_spec: str) -> list[str]:
+def spec_tags(text: str) -> dict[str, str]:
+    tags = {}
+    for key in ALL_TAG_KEYS:
+        values = re.findall(rf"^\s*{key}:\s*(.+?)\s*$", text, re.IGNORECASE | re.MULTILINE)
+        tags[key] = "\n".join(values) if key == "VERIFY_CMD" else (values[0] if values else "")
+    return tags
+
+
+def has_worker_output(text: str) -> bool:
+    return bool(REPORT_HEADINGS.search(text))
+
+
+def handoff_tamper(live_text: str, frozen_spec: str, frozen_tags: dict | None = None) -> list[str]:
     if not live_text.startswith(frozen_spec):
         return ["[HANDOFF TAMPER] The spec part of the handoff changed after dispatch froze it."]
     appended = live_text[len(frozen_spec):]
     errors = []
     if appended.strip() and not appended.lstrip().startswith("## "):
         errors.append("[HANDOFF TAMPER] Text was added to the frozen spec section instead of a new ## section; dispatch ignores it.")
-    keys = sorted({m.group(1).upper() for m in TAG_LINE.finditer(appended)} | {m.group(1) for m in PRESET_TAG_LINE.finditer(appended)})
+    keys = {m.group(1).upper() for m in TAG_LINE.finditer(appended)}
+    keys |= {m.group(1).upper() for m in PRESET_TAG_LINE.finditer(appended) if PRESET_TAG_VALUES[m.group(1).upper()].match(m.group(2))}
+    keys = sorted(keys)
     errors += [f"[HANDOFF TAMPER] '{k}:' written into the handoff after the spec was frozen; dispatch ignores it." for k in keys]
+    if frozen_tags is not None and spec_tags(frozen_spec) != frozen_tags:
+        errors.append("[HANDOFF TAMPER] The frozen spec in the state file no longer matches the tags dispatch saved with it.")
     return errors
 
 @contextlib.contextmanager

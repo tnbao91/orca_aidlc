@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from aidlc_state import handoff_tamper, load_state, parse_spec_tag
+from aidlc_state import handoff_tamper, has_worker_output, load_state, parse_spec_tag
 
 BANNED_PATTERNS = [
     (r":\s*any\b|\bas\s+any\b", "Type escape ('any') is forbidden"),
@@ -182,7 +182,7 @@ def main():
     tamper: list[str] = []
     if state:
         spec_text = state["spec"]
-        tamper = handoff_tamper(live_text, spec_text)
+        tamper = handoff_tamper(live_text, spec_text, state.get("tags"))
         base_arg = state["base_sha"]
         if args.base and args.base != base_arg:
             fatal.append(f"[BAD BASE] --base {args.base} differs from the dispatcher's base {base_arg}.")
@@ -191,6 +191,8 @@ def main():
         base_arg = args.base or ""
         if args.require_state:
             fatal.append("[NO STATE] Dispatch has no frozen spec for this ticket.")
+        elif has_worker_output(live_text):
+            fatal.append("[NO STATE] The handoff already has worker output but dispatch has no frozen spec for it; tags cannot be trusted.")
     allowed_files, max_lines = parse_spec(spec_text)
     preset, preset_errors = load_preset_rules(spec_text)
     fatal.extend(preset_errors)

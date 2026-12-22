@@ -326,6 +326,36 @@ class GateTest(unittest.TestCase):
         self.assertIn("FAIL SPEC", res.stdout)
 
 
+class TamperTest(unittest.TestCase):
+    def test_tags_any_case_and_snapshot(self):
+        sys.path.insert(0, str(REPO / ".agents" / "scripts"))
+        import aidlc_state as a
+
+        spec = "PRESET: unity-mobile\nTESTS: EDITMODE\n\n## Allowed Files\n- `x`\n"
+        tags = a.spec_tags(spec)
+        self.assertEqual(tags["PRESET"], "unity-mobile")
+        self.assertEqual(a.handoff_tamper(spec + "\n## IMPLEMENTATION REPORT\nTests: 5 passed\nBuild: ok\n", spec, tags), [])
+        hits = a.handoff_tamper(spec + "\n## IMPLEMENTATION REPORT\nbuild: android\nAssets: Resources\n", spec, tags)
+        self.assertEqual(len(hits), 2, hits)
+        self.assertTrue(a.handoff_tamper(spec, spec, dict(tags, TESTS="PLAYMODE")))
+
+    def test_gate_refuses_worker_output_without_state(self):
+        p = UnityProject()
+        try:
+            p.add_feature()
+            h = p.handoff()
+            h.write_text(h.read_text() + "\n## IMPLEMENTATION REPORT\nDone.\nASSETS: resources\n")
+            env = dict(os.environ, UNITY_EDITOR=str(HERE / "fake_unity.py"))
+            res = subprocess.run([sys.executable, str(p.root / ".agents/presets/unity-mobile/tools/gate.py"), "--handoff", str(h), "--base", p.base], cwd=p.root, capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("tags cannot be trusted", res.stderr)
+            res = subprocess.run([sys.executable, ".agents/scripts/check_slop.py", "--handoff", str(h), "--base", p.base], cwd=p.root, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("[NO STATE]", res.stderr)
+        finally:
+            p.close()
+
+
 class SlopHookTest(unittest.TestCase):
     def setUp(self):
         self.p = UnityProject()

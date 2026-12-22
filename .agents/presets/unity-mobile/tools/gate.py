@@ -110,6 +110,10 @@ def resolve(args):
         text = state["spec"] if state else handoff.read_text("utf-8")
         base = state["base_sha"] if state else (args.base or "HEAD")
         if not state:
+            from aidlc_state import has_worker_output
+
+            if has_worker_output(text):
+                raise ValueError(f"{handoff.name} already has worker output but dispatch has no frozen spec for it; tags cannot be trusted")
             print(f"NOTE: no dispatcher state for {handoff.name}; using the live handoff and base {base}")
         work = handoff.parent / handoff.stem.replace("handoff_", "evidence_", 1) / "unity"
     else:

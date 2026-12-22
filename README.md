@@ -252,7 +252,7 @@ The hard gate:
 
 - **Checks are per-line patterns, not a parser.** `check_slop.py` scans each added line with regular expressions, so a banned call split across lines, or built from strings at runtime, is not caught. The auditor is the backstop.
 - **New binary files are read as text.** A new file outside `public/assets/` is scanned and counted line by line even when it is binary, which can inflate `MAX_NET_LINES` or raise false hits. Keep generated media in `public/assets/`.
-- **Preset tags are matched in upper case only.** `PRESET`, `RENDER`, `NETWORKS`, `OPTIONAL`, `PLATFORMS`, `TESTS`, `BUILD` and `ASSETS` count as tampering only when a worker appends them in upper case, so report lines like `Tests: 5 passed` stay allowed. Dispatch and the preset gates read the frozen spec either way.
+- **Tags written after the spec are ignored, and flagged only when they look like real tags.** Dispatch saves the spec's tags in the state file, and every reader (dispatch, `check_slop.py`, the preset gates) reads that frozen copy. A tag line a worker appends, in any case, fails the gate when its value is one the tag accepts (`build: android`), so report lines such as `Tests: 5 passed` stay allowed. Without a state file, `check_slop.py` and the preset gates refuse a handoff that already holds worker output.
 
 Media and presets:
 
