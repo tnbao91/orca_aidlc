@@ -246,7 +246,7 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - `complexity_map`: target tier and effort per complexity.
 - Optional keys: `worker_timeout_minutes` (default 60), `worker_poll_seconds` (default 15), `verify_timeout_minutes` (default 20, per `VERIFY_CMD`), `orca_usage_timeout_seconds` (default 30) and `max_binary_file_kb` (default 2048, the size cap for binary files outside `public/assets/`).
 
-**`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents` and `pytest` (a run with no tests collected passes). Every step can fail the PR.
+**`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files and runs the gate script tests. Each preset's job runs only when the PR touches that preset (`.agents/presets/<name>/` or `docs/presets/<name>/`) or anything else under `.agents/` or `.github/`, which every preset depends on; `.github/scripts/ci-changes.sh` decides, and a skipped job counts as passed. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents` and `pytest` (a run with no tests collected passes). Every step can fail the PR.
 
 ## Known limits
 

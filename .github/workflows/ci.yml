@@ -5,6 +5,26 @@ on:
     branches: [main, master]
 
 jobs:
+  # Decides which preset jobs this change needs. Skipped jobs still report
+  # as passed, so required status checks never wait on them.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      playable: ${{ steps.filter.outputs.playable }}
+      unity: ${{ steps.filter.outputs.unity }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/ci-changes.sh
+
   verify:
     runs-on: ubuntu-latest
     steps:
@@ -57,6 +77,8 @@ jobs:
           pytest || [ $? -eq 5 ]
 
   playable-preset:
+    needs: changes
+    if: needs.changes.outputs.playable == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -101,6 +123,8 @@ jobs:
           if-no-files-found: ignore
 
   unity-mobile-preset:
+    needs: changes
+    if: needs.changes.outputs.unity == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
