@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 ROUTING_FILE = Path(".agents/routing.json")
 ORCA_CONFIG_FILE = Path(".orca/config.json")
 BIN_TO_ORCA_AGENT = {"claude": "claude", "codex": "codex", "agy": "antigravity", "dsh": "dsh"}
-QUOTA_TOKENS = ("quota", "rate limit", "429", "exceeded", "capacity")
+QUOTA_TOKENS = ("quota", "rate limit", "rate_limit", "usage limit", "429", "capacity")
 
 def load_routing() -> dict:
     return json.loads(ROUTING_FILE.read_text("utf-8"))
@@ -22,48 +22,12 @@ def parse_tag(text: str, key: str, default: str = "") -> str:
     match = re.search(rf"{key}:\s*([A-Za-z0-9_-]+)", text, re.IGNORECASE)
     return match.group(1) if match else default
 
-def get_orca_quotas() -> dict[str, float]:
-    for cmd in (["orca", "quota", "--json"], ["orca", "usage", "--json"]):
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode == 0 and res.stdout.strip():
-            try:
-                data = json.loads(res.stdout)
-                quotas: dict[str, float] = {}
-                for provider, info in data.items():
-                    if isinstance(info, (int, float)):
-                        quotas[provider.lower()] = float(info)
-                    elif isinstance(info, dict):
-                        vals = [
-                            float(v) for k, v in info.items()
-                            if isinstance(v, (int, float)) and ("rem" in k.lower() or "pct" in k.lower() or "percent" in k.lower())
-                        ]
-                        if vals:
-                            quotas[provider.lower()] = min(vals)
-                return quotas
-            except (json.JSONDecodeError, ValueError):
-                continue
-    return {}
-
 def get_available_catalog(cfg: dict, excluded_providers: set[str]) -> list[dict]:
     providers_cfg = cfg["providers"]
-    min_q = float(cfg.get("min_quota_percent", 20))
-    live_quotas = get_orca_quotas()
-
-    available = []
-    for item in cfg["catalog"]:
-        p_name = item["provider"]
-        if not providers_cfg.get(p_name, False) or p_name in excluded_providers:
-            continue
-        if p_name in live_quotas and live_quotas[p_name] < min_q:
-            continue
-        available.append(item)
-
-    if not available:
-        available = [
-            item for item in cfg["catalog"]
-            if providers_cfg.get(item["provider"], False) and item["provider"] not in excluded_providers
-        ]
-    return available
+    return [
+        item for item in cfg["catalog"]
+        if providers_cfg.get(item["provider"], False) and item["provider"] not in excluded_providers
+    ]
 
 def is_deepseek_peak(cfg: dict) -> bool:
     sched = cfg["schedule"]
@@ -151,13 +115,29 @@ def count_section(handoff_path: Path, heading: str) -> int:
         return 0
     return len(re.findall(rf"^{re.escape(heading)}\b", handoff_path.read_text("utf-8"), flags=re.MULTILINE))
 
-def wait_for_section(handoff_path: Path, heading: str, before: int, timeout_s: float, poll_s: float) -> bool:
+def orca_json(args: list[str]) -> str:
+    res = subprocess.run(["orca", "orchestration", *args, "--json"], capture_output=True, text=True)
+    return res.stdout
+
+def worker_done_seen(dispatch_id: str, wait_s: float) -> bool:
+    out = orca_json(["check", "--peek", "--wait", "--types", "worker_done", "--timeout-ms", str(max(1, int(wait_s * 1000)))])
+    return dispatch_id in out
+
+def wait_for_worker(handoff_path: Path, heading: str, before: int, dispatch_id: str, timeout_s: float, poll_s: float) -> str:
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    while True:
         if count_section(handoff_path, heading) > before:
-            return True
-        time.sleep(poll_s)
-    return count_section(handoff_path, heading) > before
+            return "reported"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "timeout"
+        step = min(poll_s, remaining)
+        started = time.monotonic()
+        if dispatch_id and worker_done_seen(dispatch_id, step):
+            return "reported" if count_section(handoff_path, heading) > before else "done_no_report"
+        leftover = step - (time.monotonic() - started)
+        if leftover > 0:
+            time.sleep(leftover)
 
 def worktree_fingerprint() -> str:
     h = hashlib.sha256()
@@ -214,7 +194,7 @@ def run_with_fallback(
         candidates = get_available_catalog(cfg, excluded_providers)
         if not candidates:
             print("ERROR: All enabled providers exhausted or rate-limited.", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(2 if excluded_providers else 1)
 
         if role == "implement":
             complexity = parse_tag(spec, "COMPLEXITY", "MEDIUM").upper()
@@ -290,10 +270,27 @@ def run_with_fallback(
             sys.exit(1)
 
         dispatch_id = dispatch_id_from(start_res.stdout)
+        if not dispatch_id:
+            print("[Dispatch] WARNING: no dispatch id in the worker-start receipt; waiting on the handoff only.", file=sys.stderr)
         print(f"[Dispatch] Worker started (dispatch={dispatch_id or 'unknown'}). Waiting for {heading} in {handoff_path.name}...")
-        if not wait_for_section(handoff_path, heading, before, timeout_s, poll_s):
-            hint = f" Check it with: orca orchestration worker-show --dispatch {dispatch_id}" if dispatch_id else ""
-            print(f"ERROR: Worker did not append {heading} within {timeout_s / 60:g} min.{hint}", file=sys.stderr)
+        outcome = wait_for_worker(handoff_path, heading, before, dispatch_id, timeout_s, poll_s)
+
+        if outcome == "timeout":
+            if dispatch_id:
+                subprocess.run(["orca", "orchestration", "worker-stop", "--dispatch", dispatch_id, "--json"], capture_output=True, text=True)
+            print(f"ERROR: Worker did not append {heading} within {timeout_s / 60:g} min and was stopped.", file=sys.stderr)
+            sys.exit(1)
+        if outcome == "done_no_report":
+            output = orca_json(["worker-read", "--dispatch", dispatch_id, "--limit", "200"]).lower()
+            if any(tok in output for tok in QUOTA_TOKENS) and not override_agent:
+                print(f"[Dispatch] Worker on '{provider}' stopped on quota/rate limit. Auto-falling back...", file=sys.stderr)
+                excluded_providers.add(provider)
+                continue
+            print(
+                f"ERROR: Worker finished without appending {heading}. "
+                f"Read its output with: orca orchestration worker-read --dispatch {dispatch_id}",
+                file=sys.stderr,
+            )
             sys.exit(1)
 
         if role == "implement" and not run_gate(handoff_path, base_sha):

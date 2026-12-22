@@ -1,5 +1,4 @@
 {
-  "min_quota_percent": 20,
   "providers": {
     "google": true,
     "anthropic": true,
