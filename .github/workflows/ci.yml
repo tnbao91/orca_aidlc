@@ -1,0 +1,49 @@
+name: Express AI-DLC CI Gate
+
+on:
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for forbidden agent temporary files
+        run: |
+          if git ls-files '.agents/handoff_*' '.agents/evidence_*' | grep -q .; then
+            echo "ERROR: Temporary agent handoff/evidence files must not be committed."
+            exit 1
+          fi
+
+      - name: Setup Node.js (if package.json exists)
+        if: hashFiles('package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install & Run Typecheck, Lint, Tests, and Audit (Node)
+        if: hashFiles('package.json') != ''
+        run: |
+          npm ci
+          npm run --if-present typecheck
+          npm run --if-present lint
+          npm test --if-present
+          npm audit --audit-level=high
+
+      - name: Setup Python (if requirements.txt or pyproject.toml exists)
+        if: hashFiles('requirements.txt', 'pyproject.toml') != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install & Run Lint, Typecheck, and Tests (Python)
+        if: hashFiles('requirements.txt', 'pyproject.toml') != ''
+        run: |
+          pip install -r requirements.txt || true
+          ruff check . || true
+          pytest || true

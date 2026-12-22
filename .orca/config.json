@@ -1,0 +1,59 @@
+{
+  "orchestration": {
+    "defaultLead": "neon",
+    "agents": {
+      "carbon": {
+        "command_template": "agy --model gemini-4-carbon --thinking {effort}",
+        "provider": "google"
+      },
+      "neon": {
+        "command_template": "agy --model gemini-4-neon --thinking {effort}",
+        "provider": "google"
+      },
+      "helium": {
+        "command_template": "agy --model gemini-4-helium --thinking {effort}",
+        "provider": "google"
+      },
+      "fable": {
+        "command_template": "claude --model fable --effort {effort} -p",
+        "provider": "anthropic"
+      },
+      "opus": {
+        "command_template": "claude --model opus --effort {effort} -p",
+        "provider": "anthropic"
+      },
+      "sonnet": {
+        "command_template": "claude --model sonnet --effort {effort} -p",
+        "provider": "anthropic"
+      },
+      "haiku": {
+        "command_template": "claude --model haiku --effort {effort} -p",
+        "provider": "anthropic"
+      },
+      "astra": {
+        "command_template": "codex --model astra -c model_reasoning_effort={effort} --full-auto",
+        "provider": "openai"
+      },
+      "sol": {
+        "command_template": "codex --model sol -c model_reasoning_effort={effort} --full-auto",
+        "provider": "openai"
+      },
+      "terra": {
+        "command_template": "codex --model terra -c model_reasoning_effort={effort} --full-auto",
+        "provider": "openai"
+      },
+      "luna": {
+        "command_template": "codex --model luna -c model_reasoning_effort={effort} --full-auto",
+        "provider": "openai"
+      },
+      "deepseek-pro": {
+        "command_template": "dsh --model deepseek-v4-pro --reasoning-effort {effort} --profile acp",
+        "provider": "deepseek"
+      },
+      "deepseek-flash": {
+        "command_template": "dsh --model deepseek-flash --reasoning-effort {effort} --profile acp",
+        "provider": "deepseek"
+      }
+    }
+  }
+}

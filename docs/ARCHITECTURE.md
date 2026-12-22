@@ -1,0 +1,24 @@
+# SYSTEM ARCHITECTURE
+- **Version:** `v1.0`
+
+## 1. Tech Stack & Approved Dependencies
+- **Language / Framework:** [e.g., TypeScript strict, React / Next.js / Phaser]
+- **Testing & Verification:** [e.g., Vitest, Playwright, ESLint]
+- **Rule:** Do NOT install third-party packages without bumping this document version.
+
+## 2. Directory & Context-Encoded File Naming
+Encode runtime boundaries directly into file names so both agents and linters enforce architectural isolation:
+- `src/types/`: Pure types, interfaces, and schemas (zero runtime side effects).
+- `src/core/`: Pure business/game logic (100% unit-testable without UI/DOM).
+  - `*.hot.ts`: Performance-critical loop files (zero heap allocations / `new` / object literals inside tick loops).
+- `src/services/`: External I/O, storage, network, and media loaders (`*.server.ts` for backend-only, `*.worker.ts` for background threads).
+- `src/ui/`: Presentation/rendering components (`*.client.tsx`, zero direct DB/server imports or raw business math).
+- `public/assets/`: Generated media assets (`images/`, `videos/`, `audio/`).
+
+## 3. Code Hygiene, Error Handling & Database Safety
+- **Zero Code Comments (Unless URL):** Code must be self-documenting; comments are banned unless linking an upstream issue/spec URL (`https://...`).
+- **No Unsolicited Markdown:** Never create extra `.md` files outside `docs/PRD.md` and `docs/ARCHITECTURE.md`.
+- **Error Handling & DB Migrations:** Never swallow errors silently; database migrations MUST be reversible (`up` and `down`).
+
+## 4. Learned Rules (Steering Memory)
+- [Keep concise and prune obsolete entries. Prefer encoding rules into linter/typechecks rather than growing markdown prose.]

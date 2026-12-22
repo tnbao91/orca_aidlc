@@ -1,0 +1,235 @@
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+BANNED_PATTERNS = [
+    (r":\s*any\b|\bas\s+any\b", "Type escape ('any') is forbidden"),
+    (r"@ts-ignore|@ts-expect-error|#\s*type:\s*ignore", "Type suppression comment is forbidden"),
+    (r"\b(TODO|FIXME|XXX)\b", "Leftover TODO/FIXME comment is forbidden"),
+    (r"NotImplementedError|['\"]Not implemented['\"]", "Stub / Not implemented placeholder is forbidden"),
+    (r"catch\s*\([^)]*\)\s*\{\s*\}", "Empty catch block (silent error swallowing) is forbidden"),
+    (r"except[^:]*:\s*pass\b", "Silent 'except: pass' is forbidden"),
+    (r"\b(it|test|describe)\.skip\b|@pytest\.mark\.skip", "Skipping tests is forbidden"),
+]
+
+SECURITY_PATTERNS = [
+    (r"(sk-[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)", "Hardcoded secret or private key detected"),
+    (r"\b(eval|exec)\s*\(", "Dangerous dynamic code execution (eval/exec) is forbidden"),
+    (r"dangerouslySetInnerHTML", "XSS risk: dangerouslySetInnerHTML is forbidden without explicit waiver"),
+    (r"(subprocess\.(run|Popen|call)|os\.system)\s*\([^)]*shell\s*=\s*True", "Command injection risk: shell=True is forbidden"),
+]
+
+PROTECTED_ALWAYS = (".agents/", ".orca/", "docs/", ".github/")
+PROTECTED_FILES_ALWAYS = {"AGENTS.md", "CLAUDE.md", ".gitignore"}
+PROTECTED_CONFIG = re.compile(
+    r"(^|/)(tsconfig[^/]*\.json|\.eslintrc[^/]*|eslint\.config\.[^/]+|\.prettierrc[^/]*|prettier\.config\.[^/]+"
+    r"|pyproject\.toml|setup\.cfg|ruff\.toml|\.ruff\.toml|mypy\.ini|pytest\.ini|tox\.ini|\.pre-commit-config\.yaml"
+    r"|package\.json|jest\.config\.[^/]+|vitest\.config\.[^/]+|playwright\.config\.[^/]+)$"
+)
+
+COMMENT_LINE_PATTERN = re.compile(r"^\s*(//|/\*|\*|#(?!\!|include|define|pragma))")
+
+def parse_handoff(handoff_path: Path) -> tuple[str, set[str], int, str]:
+    if not handoff_path.exists():
+        return "", set(), 0, ""
+
+    text = handoff_path.read_text("utf-8")
+    m_base = re.search(r"^BASE_SHA:\s*([0-9a-fA-F]{7,40})\s*$", text, re.MULTILINE)
+    base_sha = m_base.group(1) if m_base else ""
+    allowed_files: set[str] = set()
+    max_lines = 400
+
+    m_lines = re.search(r"MAX_NET_LINES:\s*~?(\d+)", text)
+    if m_lines:
+        max_lines = int(m_lines.group(1))
+
+    in_allowed = False
+    for line in text.splitlines():
+        if re.match(r"^#+\s*Allowed Files|\*\*Allowed Files\*\*", line, re.IGNORECASE):
+            in_allowed = True
+            continue
+        if in_allowed:
+            if line.startswith("#") or (line.startswith("- **") and "Allowed" not in line):
+                break
+            matches = re.findall(r"`([^`]+)`", line)
+            if matches:
+                allowed_files.update(matches)
+            else:
+                cleaned = re.sub(r"^[\s\-*]+", "", line).strip()
+                if cleaned and "/" in cleaned:
+                    allowed_files.add(cleaned.split()[0])
+
+    return text, allowed_files, max_lines, base_sha
+
+def resolve_base(base: str) -> str | None:
+    ok = subprocess.run(["git", "cat-file", "-e", f"{base}^{{commit}}"], capture_output=True).returncode == 0
+    if not ok:
+        return None
+    is_ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], capture_output=True).returncode == 0
+    return base if is_ancestor else None
+
+def get_changed_files(base: str, own_paths: tuple[str, ...]) -> list[str]:
+    tracked = subprocess.check_output(["git", "diff", "--name-only", base], text=True).splitlines()
+    untracked = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard"], text=True
+    ).splitlines()
+
+    all_files = {
+        f.strip()
+        for f in tracked + untracked
+        if f.strip() and not any(f.strip() == o or f.strip().startswith(o.rstrip("/") + "/") for o in own_paths)
+    }
+    return sorted(all_files)
+
+def protected_violation(f: str, allowed_files: set[str]) -> str | None:
+    if f.startswith(PROTECTED_ALWAYS) or f in PROTECTED_FILES_ALWAYS:
+        return f"[PROTECTED FILE] Workers may not modify gate, orchestration, docs or CI files: '{f}'"
+    if PROTECTED_CONFIG.search(f) and f not in allowed_files:
+        return f"[PROTECTED CONFIG] Tooling/config file changed without being listed in Allowed Files: '{f}'"
+    return None
+
+def get_added_lines(file_path: str, base: str) -> list[tuple[int, str]]:
+    p = Path(file_path)
+    is_untracked = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", file_path],
+        capture_output=True,
+    ).returncode != 0
+
+    if is_untracked and p.exists():
+        return [(idx + 1, line) for idx, line in enumerate(p.read_text("utf-8", errors="ignore").splitlines())]
+
+    diff = subprocess.check_output(["git", "diff", "-U0", base, "--", file_path], text=True)
+
+    added: list[tuple[int, str]] = []
+    current_line = 0
+    for line in diff.splitlines():
+        if line.startswith("@@"):
+            m = re.search(r"\+(\d+)", line)
+            if m:
+                current_line = int(m.group(1))
+        elif line.startswith("+") and not line.startswith("+++"):
+            added.append((current_line, line[1:]))
+            current_line += 1
+    return added
+
+def verify_visual_evidence(handoff_path: Path, text: str) -> list[str]:
+    if not re.search(r"VISUAL_REVIEW:\s*REQUIRED", text, re.IGNORECASE):
+        return []
+
+    evidence_dir = handoff_path.parent / handoff_path.stem.replace("handoff_", "evidence_")
+    if not evidence_dir.exists():
+        return [f"[MISSING EVIDENCE] Expected visual evidence folder '{evidence_dir}' with screenshots and video."]
+
+    screenshots = list(evidence_dir.glob("*.png")) + list(evidence_dir.glob("*.jpg"))
+    videos = list(evidence_dir.glob("*.webm")) + list(evidence_dir.glob("*.mp4"))
+
+    errs = []
+    if not screenshots:
+        errs.append(f"[MISSING SCREENSHOT] No .png/.jpg screenshot found in '{evidence_dir}'.")
+    if not videos:
+        errs.append(f"[MISSING VIDEO] No .webm/.mp4 E2E recording found in '{evidence_dir}'.")
+    return errs
+
+def main():
+    parser = argparse.ArgumentParser(description="Hard Gate: Anti-Slop, Scope, Security, Comments & Visual Evidence Checker")
+    parser.add_argument("--handoff", required=True, help="Path to active handoff markdown file")
+    parser.add_argument("--base", default=None, help="Commit the ticket started from (defaults to BASE_SHA in the handoff)")
+    args = parser.parse_args()
+
+    toplevel = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if toplevel.returncode != 0:
+        print("HARD GATE FAILED:\n  - Not inside a git repository.", file=sys.stderr)
+        sys.exit(1)
+    handoff_path = Path(args.handoff).resolve()
+    os.chdir(toplevel.stdout.strip())
+
+    handoff_text, allowed_files, max_lines, handoff_base = parse_handoff(handoff_path)
+
+    fatal: list[str] = []
+    if not handoff_text:
+        fatal.append(f"[NO HANDOFF] Handoff file '{args.handoff}' is missing or empty.")
+    if handoff_text and not allowed_files:
+        fatal.append("[NO SCOPE] Could not parse any Allowed Files from the handoff. Refusing to run without a scope.")
+    if handoff_text and max_lines <= 0:
+        fatal.append("[NO BUDGET] MAX_NET_LINES must be a positive number.")
+    base_arg = args.base or handoff_base
+    base = resolve_base(base_arg) if base_arg else None
+    if not base_arg:
+        fatal.append("[NO BASE] No --base given and no BASE_SHA in the handoff.")
+    elif not base:
+        fatal.append(f"[BAD BASE] '{base_arg}' is not a commit that HEAD descends from.")
+    if fatal:
+        print("HARD GATE FAILED:", file=sys.stderr)
+        for err in fatal:
+            print(f"  - {err}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        rel_handoff = str(handoff_path.relative_to(Path.cwd()))
+    except ValueError:
+        rel_handoff = str(handoff_path)
+    own_evidence = str(Path(rel_handoff).parent / Path(rel_handoff).stem.replace("handoff_", "evidence_"))
+    changed_files = get_changed_files(base, (rel_handoff, own_evidence))
+    errors: list[str] = []
+    total_added_lines = 0
+
+    if not changed_files:
+        errors.append("No source code changes detected.")
+
+    for f in changed_files:
+        violation = protected_violation(f, allowed_files)
+        if violation:
+            errors.append(violation)
+        elif f not in allowed_files:
+            if f.endswith(".md"):
+                errors.append(f"[UNSOLICITED MARKDOWN] Unauthorized markdown file created/modified: '{f}'")
+            else:
+                errors.append(f"[SCOPE VIOLATION] Unauthorized file modified/created: '{f}'")
+
+        if f.startswith("public/assets/"):
+            continue
+
+        added = get_added_lines(f, base)
+        total_added_lines += len(added)
+
+        is_code_file = Path(f).suffix.lower() in {
+            ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".cpp"
+        }
+
+        for line_no, content in added:
+            stripped = content.strip()
+            for pattern, msg in BANNED_PATTERNS + SECURITY_PATTERNS:
+                if re.search(pattern, stripped):
+                    errors.append(f"[GATE VIOLATION] {f}:{line_no} -> {msg} | Code: `{stripped[:80]}`")
+
+            if is_code_file and COMMENT_LINE_PATTERN.match(stripped):
+                if not re.search(r"https?://", stripped):
+                    errors.append(
+                        f"[COMMENT SLOP] {f}:{line_no} -> Code comments are banned unless linking an upstream URL | `{stripped[:80]}`"
+                    )
+
+        if "test" in f.lower() or "spec" in f.lower():
+            diff_full = subprocess.check_output(["git", "diff", base, "--", f], text=True)
+            removed_assertions = re.findall(r"^-\s*.*(expect\(|assert\b|assertEqual)", diff_full, re.MULTILINE)
+            if removed_assertions:
+                errors.append(f"[TEST TAMPERING] Removed {len(removed_assertions)} assertion(s) in '{f}'.")
+
+    if total_added_lines > max_lines:
+        errors.append(f"[BLOAT] Added {total_added_lines} lines, exceeding MAX_NET_LINES ({max_lines}). Refactor concisely.")
+
+    errors.extend(verify_visual_evidence(handoff_path, handoff_text))
+
+    if errors:
+        print("HARD GATE FAILED:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"HARD GATE PASSED ({len(changed_files)} files, +{total_added_lines}/{max_lines} lines).")
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,184 @@
+{
+  "min_quota_percent": 20,
+  "providers": {
+    "google": true,
+    "anthropic": true,
+    "openai": true,
+    "deepseek": true
+  },
+  "catalog": [
+    {
+      "agent": "fable",
+      "provider": "anthropic",
+      "tier": 1,
+      "domains": [
+        "UI",
+        "BACKEND",
+        "CORE"
+      ]
+    },
+    {
+      "agent": "astra",
+      "provider": "openai",
+      "tier": 1,
+      "domains": [
+        "BACKEND",
+        "CORE",
+        "UI"
+      ]
+    },
+    {
+      "agent": "carbon",
+      "provider": "google",
+      "tier": 1,
+      "domains": [
+        "UI",
+        "CORE",
+        "BACKEND"
+      ]
+    },
+    {
+      "agent": "opus",
+      "provider": "anthropic",
+      "tier": 2,
+      "domains": [
+        "UI",
+        "CORE",
+        "BACKEND"
+      ]
+    },
+    {
+      "agent": "sol",
+      "provider": "openai",
+      "tier": 2,
+      "domains": [
+        "BACKEND",
+        "CORE",
+        "UI"
+      ]
+    },
+    {
+      "agent": "neon",
+      "provider": "google",
+      "tier": 2,
+      "domains": [
+        "UI",
+        "CORE",
+        "BACKEND"
+      ]
+    },
+    {
+      "agent": "deepseek-pro",
+      "provider": "deepseek",
+      "tier": 2,
+      "domains": [
+        "BACKEND",
+        "CORE",
+        "UI"
+      ]
+    },
+    {
+      "agent": "sonnet",
+      "provider": "anthropic",
+      "tier": 3,
+      "domains": [
+        "UI",
+        "BACKEND",
+        "CORE"
+      ]
+    },
+    {
+      "agent": "terra",
+      "provider": "openai",
+      "tier": 3,
+      "domains": [
+        "BACKEND",
+        "CORE",
+        "UI"
+      ]
+    },
+    {
+      "agent": "haiku",
+      "provider": "anthropic",
+      "tier": 4,
+      "domains": [
+        "UI",
+        "BACKEND"
+      ]
+    },
+    {
+      "agent": "luna",
+      "provider": "openai",
+      "tier": 4,
+      "domains": [
+        "BACKEND",
+        "UI"
+      ]
+    },
+    {
+      "agent": "helium",
+      "provider": "google",
+      "tier": 4,
+      "domains": [
+        "UI",
+        "BACKEND"
+      ]
+    },
+    {
+      "agent": "deepseek-flash",
+      "provider": "deepseek",
+      "tier": 4,
+      "domains": [
+        "BACKEND",
+        "UI",
+        "CORE"
+      ]
+    }
+  ],
+  "schedule": {
+    "peak_timezone": "UTC",
+    "peak_weekdays": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "peak_windows_utc": [
+      [
+        1,
+        4
+      ],
+      [
+        6,
+        10
+      ]
+    ],
+    "subscription_providers": [
+      "google",
+      "anthropic",
+      "openai"
+    ],
+    "payg_providers": [
+      "deepseek"
+    ]
+  },
+  "complexity_map": {
+    "LOW": {
+      "target_tier": 4,
+      "effort": "low"
+    },
+    "MEDIUM": {
+      "target_tier": 3,
+      "effort": "medium"
+    },
+    "HIGH": {
+      "target_tier": 2,
+      "effort": "high"
+    },
+    "CRITICAL": {
+      "target_tier": 1,
+      "effort": "high"
+    }
+  }
+}
