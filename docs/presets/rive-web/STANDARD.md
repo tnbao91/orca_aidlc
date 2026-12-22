@@ -1,6 +1,6 @@
 # Rive Web Standard
 
-- **Version:** `v0.1` (draft for review)
+- **Version:** `v0.2` (app stack agreed: plain HTML and JavaScript, built with esbuild)
 - **Scope:** web apps whose animation and interactive UI are Rive scenes, built 100% by agents: the scenes are written as text with the Rive CLI (RML, Luau scripts, shaders, imported SVG), and the app that loads them is plain web code. No Rive Editor step.
 - **Status:** Draft. Nothing enforces it yet; the gate comes after this standard is agreed.
 
@@ -13,7 +13,8 @@ One repository holds the Rive scenes and the web app:
 ```
 rive/<scene>/            Rive CLI project (rive create): rive.yaml, scene.rml, scripts/*.luau,
                          assets/ (SVG, images, subset fonts). Text, reviewed like code.
-app/                     the web app (HTML, CSS, JS or TS) that loads the built .riv files
+app/                     the web app (plain HTML, CSS and JavaScript, bundled with esbuild)
+                         that loads the built .riv files
 app/src/rive/names.js    every artboard, state machine, view model, property path and event
                          name the app uses, in one module
 public/rive/<scene>.riv  the shipping file: signed, published by you (see R11)
@@ -136,13 +137,12 @@ A change that needs both is two tickets, scene first, so the app always builds a
 
 ## 6. Out of scope for v0.1
 
-Platforms other than the web (Unity, iOS, Android, Flutter, React Native), the Rive Editor, and React wrappers (`@rive-app/react-*`).
+Platforms other than the web (Unity, iOS, Android, Flutter, React Native), the Rive Editor, UI frameworks and their Rive wrappers (`@rive-app/react-*` and the like): the app is plain HTML and JavaScript, bundled with esbuild as in the playable preset.
 
 ## 7. Open questions
 
-1. **App stack:** plain HTML and JavaScript with a small bundler (esbuild, as in the playable preset), or a framework?
-2. **Unsigned builds in CI:** Rive's docs say unsigned scripts do not run in the web runtime, but do not say whether an unsigned scene with no scripts plays. The gate's runtime test depends on it, and it is checked when the gate is built. If it does not play, the app runtime test runs against the published files in `public/rive/` instead.
-3. **CLI install on CI:** Rive installs the CLI with a script from `releases.rive.app` (or Homebrew on the Mac). The gate pins a CLI version.
+1. **Unsigned builds in CI:** Rive's docs say unsigned scripts do not run in the web runtime, but do not say whether an unsigned scene with no scripts plays. The gate's runtime test depends on it, and it is checked when the gate is built. If it does not play, the app runtime test runs against the published files in `public/rive/` instead.
+2. **CLI install on CI:** Rive installs the CLI with a script from `releases.rive.app` (or Homebrew on the Mac). The gate pins a CLI version.
 
 ## 8. Sources
 
