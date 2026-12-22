@@ -63,11 +63,13 @@ export function contractFrom(inspect) {
         }
         if (!node || typeof node !== 'object') return;
         const type = typeof node.type === 'string' ? node.type : typeof node.kind === 'string' ? node.kind : '';
+        // Object types as `rive inspect --all --json` reports them (CLI 1.16.0). Every artboard
+        // carries a LayoutComponentStyle, so only a LayoutComponent counts as layout.
         if (type) {
-            if (/^text|textrun|textvalue/i.test(type)) features.add('text');
-            if (/audio/i.test(type)) features.add('audio');
-            if (/layout/i.test(type)) features.add('layout');
-            if (/script/i.test(type)) features.add('scripting');
+            if (/^Text/.test(type)) features.add('text');
+            if (/^Audio/.test(type)) features.add('audio');
+            if (type === 'LayoutComponent') features.add('layout');
+            if (/^Script/.test(type)) features.add('scripting');
         }
         if (typeof node.name === 'string') {
             const byType = kindOf(type);
@@ -77,7 +79,6 @@ export function contractFrom(inspect) {
         for (const [k, v] of Object.entries(node)) {
             if (/^(audio|sounds?)$/i.test(k) && v && (Array.isArray(v) ? v.length : true)) features.add('audio');
             if (/^(scripts?)$/i.test(k) && v && (Array.isArray(v) ? v.length : true)) features.add('scripting');
-            if (/^(layouts?)$/i.test(k) && v && (Array.isArray(v) ? v.length : true)) features.add('layout');
             if (/^(texts?|textRuns)$/i.test(k) && v && (Array.isArray(v) ? v.length : true)) features.add('text');
             if (v && typeof v === 'object') walk(v, k);
         }

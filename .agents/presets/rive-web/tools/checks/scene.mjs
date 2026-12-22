@@ -77,6 +77,7 @@ export function sceneChecks({ sceneDir, viewports, evidenceDir }) {
     const verify = rive([sceneDir, '--verify', '--format=json']);
     if (verify.missing) return { findings: [finding('FAIL', 'SETUP', 'the Rive CLI is not installed (rive on PATH, or set RIVE_CLI); see the preset README')], contract: null };
     if (!verify.ok) findings.push(finding('FAIL', 'R2', `rive --verify failed for ${name}:\n    ${cliErrors(verify)}`));
+    if (!verify.ok) return { findings: [...findings, ...assetChecks(sceneDir)], contract: null }; // the rest repeats the same error
     const warnings = (parseJson(verify.stdout) || {}).warnings;
     if (Array.isArray(warnings)) for (const w of warnings.slice(0, 20)) findings.push(finding('WARN', 'R2', `${name}: ${typeof w === 'string' ? w : w.message || JSON.stringify(w)}`));
 
@@ -108,12 +109,4 @@ export function sceneChecks({ sceneDir, viewports, evidenceDir }) {
 
     findings.push(...assetChecks(sceneDir));
     return { findings, contract };
-}
-
-// Builds the unsigned .riv the runtime test plays (no login needed).
-export function buildUnsigned(sceneDir) {
-    const res = rive([sceneDir, '--once', '--format=json']);
-    const json = parseJson(res.stdout) || {};
-    const out = json.output || json.path || json.riv || (json.value && (json.value.output || json.value.path));
-    return { ok: res.ok, file: typeof out === 'string' ? out : null, error: res.ok ? '' : cliErrors(res) };
 }

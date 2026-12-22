@@ -57,11 +57,6 @@ if (flag('verify')) {
     fs.writeFileSync(value('screenshot'), png);
 } else if (flag('bench')) {
     console.log('600 frames, 1.2 ms average');
-} else if (flag('once')) {
-    const out = path.join(dir, 'build', `${path.basename(dir)}.riv`);
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, 'RIVE fake');
-    console.log(JSON.stringify({ ok: true, output: out }));
 } else {
     console.error(`fake rive: unsupported arguments ${args.join(' ')}`);
     process.exit(2);

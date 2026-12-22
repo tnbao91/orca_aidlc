@@ -3,9 +3,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contractFrom, parseJson, rive } from './rive.mjs';
 import { frozenState, parseSpecText, validateSpec, DEFAULT_VIEWPORTS } from './spec.mjs';
+import { execFileSync } from 'node:child_process';
 import { changedFiles, finding, repoRootOf } from './checks/common.mjs';
 import { scopeChecks } from './checks/scope.mjs';
-import { buildUnsigned, sceneChecks } from './checks/scene.mjs';
+import { sceneChecks } from './checks/scene.mjs';
 import { appChecks, readNames, NAMES_FILE } from './checks/app.mjs';
 
 const USAGE = `Usage:
@@ -104,12 +105,28 @@ export async function runGate({ repoRoot, spec, base, evidence, staticOnly = fal
         findings.push(finding('INFO', 'RUN', 'runtime checks skipped until the static failures above are fixed'));
         return findings;
     }
+    // The CLI writes a .riv only when you publish (it needs your login), so the app plays
+    // the published files in public/rive/ (R11).
+    const names = readNames(appDir);
+    const used = names.scenes ? Object.keys(names.scenes) : [];
     const built = {};
-    for (const [name, dir] of Object.entries(scenes)) {
-        const b = buildUnsigned(dir);
-        const file = b.file && fs.existsSync(path.resolve(dir, b.file)) ? path.resolve(dir, b.file) : null;
-        if (!b.ok || !file) findings.push(finding('FAIL', 'R2', `rive --once failed for scene ${name}${b.error ? `:\n    ${b.error}` : ' (no .riv path in its output)'}`));
-        else built[name] = file;
+    for (const name of used) {
+        const file = path.join(repoRoot, 'public', 'rive', `${name}.riv`);
+        if (!fs.existsSync(file)) {
+            findings.push(finding('FAIL', 'R11', `public/rive/${name}.riv is missing; publish scene ${name} (rive rive/${name} --publish) and commit the file before an app ticket uses it`));
+            continue;
+        }
+        built[name] = file;
+        const last = (p) => {
+            try {
+                return Number(execFileSync('git', ['log', '-1', '--format=%ct', '--', p], { cwd: repoRoot, encoding: 'utf8' }).trim() || 0);
+            } catch {
+                return 0;
+            }
+        };
+        if (last(`rive/${name}`) > last(`public/rive/${name}.riv`)) {
+            findings.push(finding('WARN', 'R11', `rive/${name}/ changed after public/rive/${name}.riv was last committed; publish it again so the app plays the current scene`));
+        }
     }
     if (findings.some((f) => f.level === 'FAIL')) return findings;
     const { buildApp } = await import('./build.mjs');

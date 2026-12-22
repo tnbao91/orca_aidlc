@@ -219,6 +219,9 @@ jobs:
           chmod +x "$bin"
           dirname "$bin" >> "$GITHUB_PATH"
 
+      - name: Install EGL and Mesa for the Rive CLI's headless rendering
+        run: sudo apt-get install -y --no-install-recommends libegl1 libgles2 libgl1-mesa-dri
+
       - name: Turn off the Rive CLI's usage analytics
         run: rive analytics off
 

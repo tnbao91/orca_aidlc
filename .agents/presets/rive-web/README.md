@@ -82,18 +82,20 @@ node .agents/presets/rive-web/tools/gate.mjs --kind app --renderer canvas-lite
 node .agents/presets/rive-web/tools/gate.mjs --kind app --static-only   # no build or browser; not a gate pass
 ```
 
-Evidence (contracts, screenshots, bench output, the built app and `gate-report.json`) goes to the ticket's evidence folder, or `.rive-gate/` by hand. The app gate plays unsigned builds (`rive --once`) of every scene, so it needs no login.
+Evidence (contracts, screenshots, bench output, the built app and `gate-report.json`) goes to the ticket's evidence folder, or `.rive-gate/` by hand.
+
+The Rive CLI saves a `.riv` file only when you publish, and publishing needs your login. So scene tickets are checked from source (verify, tests, inspect, screenshots), and app tickets play the published files in `public/rive/`. An app ticket fails when a scene it names has no published file, and warns when the scene changed after its file was last committed.
 
 ## Publishing
 
-The web runtime refuses unsigned scripts, so a scene with Luau scripts plays only once published. On a signed-in Mac:
+Publishing is the step between a scene ticket and the app ticket that uses it. The web runtime also refuses unsigned scripts, so a scene with Luau scripts must be published to play at all. On a signed-in Mac:
 
 ```bash
 rive login
 rive rive/<scene> --publish
 ```
 
-Commit the signed file as `public/rive/<scene>.riv`. On the Free plan the published file carries Rive's splash or watermark, and each Workspace gets 50 publishes a month.
+The file lands in `rive/<scene>/build/<scene>.riv`; commit it as `public/rive/<scene>.riv`. On the Free plan the published file carries Rive's splash or watermark, and each Workspace gets 50 publishes a month.
 
 ## Tests
 
@@ -102,4 +104,4 @@ npm test --prefix .agents/presets/rive-web       # gate tests with a fake Rive C
 bash .agents/presets/rive-web/test/sample-e2e.sh  # the sample with the real CLI and Chromium
 ```
 
-CI runs both, with Rive CLI 1.16.0 checked against its published SHA-256.
+CI runs both, with Rive CLI 1.16.0 checked against its published SHA-256. The CLI needs EGL and Mesa on Linux (`libegl1`, `libgles2`, `libgl1-mesa-dri`) to render screenshots without a GPU.
