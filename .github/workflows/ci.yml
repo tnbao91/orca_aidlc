@@ -100,11 +100,43 @@ jobs:
           cache: 'npm'
           cache-dependency-path: .agents/presets/playable/package-lock.json
 
-      - name: Install the preset and browsers
+      - name: Install the preset
         if: steps.preset.outputs.present == 'true'
         run: |
           npm ci
+          echo "PLAYWRIGHT_VERSION=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_ENV"
+
+      # The browsers download in seconds; the slow part is apt fetching their
+      # system packages (fonts, codecs). Both are cached per Playwright version,
+      # and the .deb files are put back into apt's cache so apt does not fetch them.
+      - name: Cache Playwright browsers
+        if: steps.preset.outputs.present == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ env.ImageOS }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Cache the browsers' system packages
+        if: steps.preset.outputs.present == 'true'
+        id: debs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/playwright-debs
+          key: playwright-debs-${{ runner.os }}-${{ env.ImageOS }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install browsers and their system packages
+        if: steps.preset.outputs.present == 'true'
+        run: |
+          echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99keep-downloaded-packages > /dev/null
+          if ls ~/.cache/playwright-debs/*.deb > /dev/null 2>&1; then
+            sudo cp ~/.cache/playwright-debs/*.deb /var/cache/apt/archives/
+          fi
           npx playwright install --with-deps chromium webkit
+          if [ "${{ steps.debs.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p ~/.cache/playwright-debs
+            cp /var/cache/apt/archives/*.deb ~/.cache/playwright-debs/ 2>/dev/null || true
+            du -sh ~/.cache/playwright-debs
+          fi
 
       - name: Preset tests (static and runtime fixtures)
         if: steps.preset.outputs.present == 'true'
