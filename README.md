@@ -1,0 +1,227 @@
+# Express AI-DLC
+
+A multi-agent development workflow that runs on [Orca](https://orca.dev). One **Lead** agent talks with you, writes specs and tickets, and never writes production code itself. Every ticket goes to an **implementer** worker and then to an **auditor** worker from a different provider. A deterministic **hard gate** (`check_slop.py`) checks the diff between them, and `dispatch.py` re-runs the gate itself after each implementer.
+
+The repository is a template: copy it into a project, then let the Lead fill in `docs/PRD.md`, `docs/ARCHITECTURE.md` and `docs/BOARD.json`.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Setup](#setup)
+- [Repository layout](#repository-layout)
+- [Running a ticket](#running-a-ticket)
+- [Routing](#routing)
+- [Exit codes](#exit-codes)
+- [The hard gate](#the-hard-gate)
+- [Configuration](#configuration)
+- [Known limits](#known-limits)
+- [Security notes](#security-notes)
+
+## How it works
+
+```mermaid
+flowchart TD
+    U[You] <-->|chat| L[Lead agent<br/>AGENTS.md]
+    L -->|PRD, ARCHITECTURE, tickets| D[(docs/)]
+    L -->|writes handoff spec| H[.agents/handoff_SESSION_TICKET.md]
+    L -->|dispatch.py --role implement| DI[dispatch.py]
+    DI -->|first run: freeze spec + BASE_SHA| S[(.git/aidlc-state/SESSION_TICKET.json)]
+    DI -->|orca orchestration worker-start<br/>--worktree current| W[Implementer worker]
+    W -->|edits Allowed Files,<br/>appends IMPLEMENTATION REPORT| H
+    DI -->|waits: worker_done or report| DI
+    DI -->|re-runs| G{check_slop.py<br/>hard gate}
+    G -->|fail: GATE FEEDBACK, exit 3| L
+    G -->|pass, exit 0| L
+    L -->|dispatch.py --role audit| DA[dispatch.py]
+    DA -->|other provider than implementer| A[Auditor worker]
+    A -->|appends AUDIT VERDICT| H
+    DA -->|AUDIT FAILED, exit 5| L
+    DA -->|AUDIT PASSED, exit 0| L
+    L -->|3 failures: exit 6 BLOCKED| U
+    L -->|batch DONE: commit, gh pr create| PR[Pull request + CI]
+    PR -->|you merge| M[main]
+```
+
+The flow, step by step:
+
+1. **Inception.** You describe a feature. The Lead asks clarifying questions, updates `docs/PRD.md` and `docs/ARCHITECTURE.md` (bumping `Version: vX.Y`), then splits the work into small, dependency-ordered tickets in `docs/BOARD.json`.
+2. **Handoff.** For each ready ticket the Lead writes `.agents/handoff_<session>_<ticket>.md` with `COMPLEXITY`, `RISK`, `VISUAL_REVIEW`, `MAX_NET_LINES`, optional agent/effort overrides, the **Allowed Files**, the steps and the verification command.
+3. **Implement.** `dispatch.py --role implement` freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the provider schedule, and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
+4. **Wait.** Dispatch waits until the worker appends `## IMPLEMENTATION REPORT` to the handoff or Orca posts `worker_done` for that dispatch. A worker that ends without a report is read with `worker-read`. A quota stop falls back to the next provider. Anything else, or a timeout, exits `1`, and a timed-out worker is stopped.
+5. **Gate.** Dispatch re-runs `check_slop.py --require-state`. A failure appends `## GATE FEEDBACK` to the handoff and counts as one failed attempt.
+6. **Audit.** `dispatch.py --role audit` starts an auditor from a different provider in the same worktree, so it sees the uncommitted diff. It must append `## AUDIT VERDICT` whose first line is `AUDIT PASSED` or `AUDIT FAILED`. If the auditor changes any file, its verdict is rejected.
+7. **Escalation.** Each failed gate or audit raises the next implementer one tier and its effort. After 3 failures the ticket is `BLOCKED` and dispatch refuses to run until the Lead passes `--reset` after asking you.
+8. **Release.** Passed tickets become `DONE`, or `PENDING_USER_REVIEW` when visual evidence needs your approval. The Lead commits with Conventional Commits and opens a PR. CI checks it, and only you merge.
+
+## Requirements
+
+| Tool | Used for |
+| --- | --- |
+| [Orca](https://orca.dev) CLI and runtime, with `orca orchestration` | Starting, waiting on, reading and stopping workers |
+| Agent CLIs known to Orca: `claude`, `codex`, `antigravity` (`agy`), `dsh` | The workers; check with `orca agent installed --json` |
+| Git | Diffs, `BASE_SHA`, the state directory |
+| Python 3.10+ | `dispatch.py`, `check_slop.py`, `aidlc_state.py` (standard library only) |
+| Python `requests` | `media_gen.py` only |
+| Node.js and `playwright` | `e2e_runner.mjs`, for `VISUAL_REVIEW: REQUIRED` tickets |
+| GitHub CLI `gh` | The Lead opens PRs with `gh pr create` |
+| `BYTEPLUS_API_KEY` (optional) | `media_gen.py` video, audio, TTS and image fallback |
+
+## Setup
+
+1. Copy this template into your project, or clone it and add your code.
+2. Open the repo in Orca and start a Lead session (`.orca/config.json` sets `defaultLead`).
+3. Check that the agent ids and model ids in `.orca/config.json` exist on your machine:
+   ```bash
+   orca agent installed --json
+   orca agent models --json
+   ```
+   Each agent entry needs `orca_agent`, an exact `model` id and the `efforts` that model supports.
+4. Put API keys in `.env` (gitignored) or your shell environment. Never commit them.
+5. Protect `main` on GitHub (required PR review and the `verify` check) so nothing reaches it without you.
+
+## Repository layout
+
+```
+AGENTS.md                    Lead instructions: stages, handoff format, exit-code handling
+docs/PRD.md                  Product / game requirements (versioned)
+docs/ARCHITECTURE.md         Stack, naming rules, learned rules (versioned)
+docs/BOARD.json              Ticket backlog
+.orca/config.json            Agents: Orca agent id, model id, supported efforts, provider
+.agents/routing.json         Catalog by tier, provider switches, peak schedule, complexity map
+.agents/scripts/dispatch.py  Routing, worker start/wait, gate re-run, audit, escalation
+.agents/scripts/check_slop.py  Hard gate
+.agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
+.agents/scripts/media_gen.py   Image / video / audio / TTS generation
+.agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
+.github/workflows/ci.yml     PR checks
+public/assets/               Generated media
+```
+
+Runtime files, all outside version control:
+
+- `.agents/handoff_<session>_<ticket>.md`: the spec plus worker reports (gitignored).
+- `.agents/evidence_<session>_<ticket>/`: screenshots and video (gitignored).
+- `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `history`.
+
+## Running a ticket
+
+The Lead does this, following `AGENTS.md`. To run it by hand from the Lead's Orca terminal:
+
+```bash
+git status                       # commit or stash first: BASE_SHA is HEAD (see Known limits)
+python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_s_9f3a2c_T-01.md
+python3 .agents/scripts/dispatch.py --role audit     --handoff .agents/handoff_s_9f3a2c_T-01.md
+```
+
+Useful flags:
+
+| Flag | Effect |
+| --- | --- |
+| `--agent <name>` | Use this agent from `.orca/config.json` instead of routing |
+| `--effort <level>` | Use this effort; exits `1` if the model does not support it |
+| `--refresh-spec` | Re-freeze the spec after the Lead edits the handoff (for example a `## SPEC DELTA`) |
+| `--reset` | Clear the failure count and `BLOCKED` status after you decide how to continue |
+
+To check the gate yourself: `python3 .agents/scripts/check_slop.py --handoff <handoff>`.
+
+## Routing
+
+Agents by tier (1 is strongest), with the model ids from `.orca/config.json`:
+
+| Tier | Anthropic (`claude`) | OpenAI (`codex`) | Google (`antigravity`) | DeepSeek (`dsh`) |
+| --- | --- | --- | --- | --- |
+| 1 | fable `claude-fable-5-2` | astra `gpt-6.3-astra` | carbon `gemini-4-carbon` | |
+| 2 | opus `claude-opus-5-6` | sol `gpt-6.2-sol` | neon `gemini-4-neon` | deepseek-pro `["deepseek-account","deepseek-v4-pro"]` |
+| 3 | sonnet `claude-sonnet-5-6` | terra `gpt-6.1-terra` | | |
+| 4 | haiku `claude-haiku-5-5` | luna `gpt-6-luna` | helium `gemini-helium` | deepseek-flash `["deepseek-account","deepseek-flash"]` |
+
+How dispatch picks:
+
+- **Target tier:** `complexity_map` gives the tier and effort (LOW 4/low, MEDIUM 3/medium, HIGH 2/high, CRITICAL 1/high). Each earlier failure moves the tier up by one (minimum 1) and raises effort from low to medium, or otherwise to high.
+- **Missing tier:** if no enabled agent sits at the target tier, the nearest weaker tier is used first, then a stronger one.
+- **Provider order:** off-peak, pay-as-you-go providers (`deepseek`) come first, then `google`, `anthropic`, `openai`. During the DeepSeek peak windows (`peak_windows_utc`, weekdays) and for every audit, subscription providers come first.
+- **Audit:** RISK HIGH targets tier 1, otherwise tier 2, with effort high or medium, and never the implementer's provider when another is available.
+- **Effort fitting:** a routed effort the model lacks moves to the nearest supported level (for example `medium` becomes `high` on `dsh`). An explicit one exits `1`.
+- **Quota fallback:** a quota or rate-limit failure excludes that provider and retries, up to 4 attempts.
+
+Default picks with the current config:
+
+| Complexity | Off-peak (1st / 2nd / 3rd attempt) | DeepSeek peak |
+| --- | --- | --- |
+| LOW | deepseek-flash / sonnet / deepseek-pro | helium / sonnet / neon |
+| MEDIUM | sonnet / deepseek-pro / carbon | sonnet / neon / carbon |
+| HIGH | deepseek-pro / carbon / carbon | neon / carbon / carbon |
+| CRITICAL | carbon / carbon / carbon | carbon / carbon / carbon |
+
+Auditor: opus when the implementer was Google, otherwise neon (RISK HIGH: fable when the implementer was Google, otherwise carbon).
+
+## Exit codes
+
+| Code | Role | Meaning | What the Lead does |
+| --- | --- | --- | --- |
+| 0 | implement | Worker reported and the gate passed | Run the audit |
+| 0 | audit | `AUDIT PASSED` | Mark `DONE` or `PENDING_USER_REVIEW` |
+| 1 | both | Dispatch or worker error, timeout, missing report, state file changed during the run, unsupported explicit effort | Report to you; do not audit |
+| 2 | both | Every attempt hit quota or rate limits | Tell you which providers; do not retry right away |
+| 3 | implement | Gate failed on dispatch's re-run (`## GATE FEEDBACK` appended, failure counted) | Re-run implement (it escalates) |
+| 4 | audit | The auditor changed files in the worktree | Report to you; distrust the verdict |
+| 5 | audit | `AUDIT FAILED` (failure counted) | Re-run implement, then audit |
+| 6 | both | `BLOCKED` after 3 failures | Mark `BLOCKED` in `docs/BOARD.json`, ask you, then `--reset` |
+
+## The hard gate
+
+`check_slop.py` diffs the worktree against the frozen `BASE_SHA`, covering both committed and uncommitted changes plus untracked files. It ignores the ticket's own handoff and evidence. It fails when it finds any of these:
+
+- **Setup problems:** no handoff, no Allowed Files, a bad `MAX_NET_LINES`, no base, or a base that `HEAD` does not descend from. With `--require-state` (used by dispatch), it also fails when there is no frozen spec.
+- **Protected files:** anything under `.agents/`, `.orca/`, `docs/` or `.github/`, or `AGENTS.md`, `CLAUDE.md` or `.gitignore`. Tooling config (`tsconfig*`, eslint, prettier, `pyproject.toml`, `package.json`, jest/vitest/playwright config, and others) is allowed only if listed in Allowed Files.
+- **Scope:** a file outside Allowed Files. A markdown file outside Allowed Files is reported as unsolicited markdown.
+- **Banned code in added lines:** `any` and type suppressions, TODO/FIXME/XXX, `NotImplementedError` stubs, empty `catch {}`, `except: pass`, skipped tests.
+- **Security in added lines:** hardcoded keys (`sk-…`, `AKIA…`, private keys), `eval`/`exec`, `dangerouslySetInnerHTML`, `shell=True`.
+- **Comments:** comment lines in code files unless they contain a URL.
+- **Test tampering:** removed assertions in test or spec files.
+- **Bloat:** more added lines than `MAX_NET_LINES` (`public/assets/` is not counted).
+- **Visual evidence:** when `VISUAL_REVIEW: REQUIRED`, at least one screenshot and one `.webm`/`.mp4` in the evidence folder.
+- **Handoff tamper:** the frozen spec part of the handoff changed, text was added to it outside a new `##` section, or a `KEY: value` tag line (`BASE_SHA`, `AUDIT_AGENT`, `RISK`, …) was appended.
+
+## Configuration
+
+**`.orca/config.json`:** one entry per agent name used in routing:
+
+```json
+"opus": {
+  "command_template": "claude --model opus --effort {effort} -p",
+  "provider": "anthropic",
+  "orca_agent": "claude",
+  "model": "claude-opus-5-6",
+  "efforts": ["low", "medium", "high", "xhigh", "max"]
+}
+```
+
+`dispatch.py` uses `orca_agent`, `model`, `efforts` and `provider`. `command_template` is not read by dispatch. An entry without `orca_agent`/`model` is skipped by routing with a warning.
+
+**`.agents/routing.json`:**
+
+- `providers`: switch a provider on or off.
+- `catalog`: agent, provider and tier.
+- `schedule`: peak timezone, weekdays and hour windows, plus which providers are subscription and which are pay-as-you-go.
+- `complexity_map`: target tier and effort per complexity.
+- Optional keys: `worker_timeout_minutes` (default 60) and `worker_poll_seconds` (default 15).
+
+**`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it runs ruff and pytest.
+
+## Known limits
+
+- **`BASE_SHA` is the commit at `HEAD`.** It is taken when a ticket is first dispatched. Any uncommitted change already in the worktree at that point, such as a previous ticket not yet committed or the Lead's own edits to `docs/BOARD.json`, is counted against the new ticket and fails the gate. Commit before dispatching each ticket.
+- **The state file can still be edited by a worker.** Workers have a shell in the same worktree, so a worker could edit `.git/aidlc-state/`. Dispatch notices only if the file changes while it is watching that worker.
+- **The dispatch id key is unverified.** Dispatch reads it as `dispatchId`/`dispatch_id` from `worker-start --json`, which has not been confirmed on a real run yet. Without it, dispatch still works by waiting for the handoff section, but it cannot detect `worker_done` or stop a timed-out worker.
+- **Dispatch does not re-run the verification command.** It re-runs only the gate. Tests are run by the worker and checked by the auditor and CI.
+- **One Lead per worktree.** Two Lead sessions in the same worktree would mix their diffs.
+- **The Python CI steps do not block.** They end in `|| true`.
+
+## Security notes
+
+- Keep secrets in `.env` or the environment; `.env` is gitignored, and the gate rejects common key patterns in added lines.
+- Workers cannot change the gate, the routing, the docs or CI: changes under `.agents/`, `.orca/`, `docs/` and `.github/` fail the gate.
+- Branch protection on `main` is what finally keeps unreviewed code out; set it up on GitHub.
+- `media_gen.py` sends `BYTEPLUS_API_KEY` as a bearer token to the host in its `BASE_URL`; check that host before setting the key.

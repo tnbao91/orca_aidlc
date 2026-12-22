@@ -35,8 +35,8 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
      - `VISUAL_REVIEW: REQUIRED` (mandatory for any UI/UX, canvas, or E2E user-flow ticket)
      - `MAX_NET_LINES: ~<number>`
      - Optional role overrides if requested by the user for this specific ticket:
-       `IMPLEMENT_AGENT: <agent_name>` | `IMPLEMENT_EFFORT: <low|medium|high>`
-       `AUDIT_AGENT: <agent_name>` | `AUDIT_EFFORT: <low|medium|high>`
+       `IMPLEMENT_AGENT: <agent_name>` | `IMPLEMENT_EFFORT: <an effort that agent's model supports>`
+       `AUDIT_AGENT: <agent_name>` | `AUDIT_EFFORT: <an effort that agent's model supports>`
      - **Allowed Files** (exact file paths, including test files and `public/assets/*`)
      - **Existing Helpers to Reuse** (enforce reuse over reinvention)
      - **Implementation Steps & Media Commands** (`.agents/scripts/media_gen.py` for `image` via Nano Banana 3 / GPT-Image / Seedream, `video`, `audio`, `tts`)
@@ -54,7 +54,7 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
      - `3`: the gate failed when dispatch re-ran it. Dispatch has appended `## GATE FEEDBACK` to the handoff and counted a failed attempt. Do NOT audit; re-run Step 3, which escalates one tier per failed attempt.
      - `6`: BLOCKED (see Step 4).
 
-4. **Dispatch Isolated Auditor Worker:**
+4. **Dispatch Cross-Provider Auditor Worker:**
    - Run: `python3 .agents/scripts/dispatch.py --role audit --handoff .agents/handoff_<session_id>_<ticket_id>.md`
    - Cross-provider independence is enforced automatically by `dispatch.py`.
    - Both workers run in this worktree (`--worktree current`), so the auditor sees the implementer's uncommitted diff. `dispatch.py` waits until the worker appends its section to the handoff (`## IMPLEMENTATION REPORT` or `## AUDIT VERDICT`) or Orca reports `worker_done` for its Dispatch. If the worker finished without its section, dispatch reads the worker's output: a quota or rate-limit stop falls back to another provider, anything else exits `1`. After `worker_timeout_minutes` (default 60) in `.agents/routing.json` it stops the worker and exits `1`. Do not consume `worker_done` mail for a Dispatch while `dispatch.py` is still waiting on it.
