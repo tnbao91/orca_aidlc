@@ -45,7 +45,7 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
 
 3. **Dispatch Independent Implementer Worker:**
    - Run: `python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_<session_id>_<ticket_id>.md`
-   - Pass optional `--agent` / `--effort` CLI flags if the user explicitly requested a specific model for this run.
+   - Pass optional `--agent` / `--effort` CLI flags if the user explicitly requested a specific model for this run. `--agent` names an agent in `.orca/config.json`; each agent there lists its Orca `orca_agent`, exact `model` id and supported `efforts` (from `orca agent models --json`). An explicit effort the model does not support exits `1`; a routed effort is moved to the nearest supported level.
    - The implementer must pass BOTH the Verification Command and `.agents/scripts/check_slop.py` (exit code 0).
    - `dispatch.py` writes `BASE_SHA` into the handoff on the first implement run and re-runs `check_slop.py` itself after the worker finishes. Act on its exit code:
      - `0`: worker finished and the gate passed. Go to Step 4.
@@ -56,7 +56,7 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
 4. **Dispatch Isolated Auditor Worker:**
    - Run: `python3 .agents/scripts/dispatch.py --role audit --handoff .agents/handoff_<session_id>_<ticket_id>.md`
    - Cross-provider independence is enforced automatically by `dispatch.py`.
-   - Both workers run in this worktree (`--worktree current`), so the auditor sees the implementer's uncommitted diff. `dispatch.py` waits until the worker appends its section to the handoff (`## IMPLEMENTATION REPORT` or `## AUDIT VERDICT`) and exits `1` if that does not happen within `worker_timeout_minutes` (default 60) in `.agents/routing.json`.
+   - Both workers run in this worktree (`--worktree current`), so the auditor sees the implementer's uncommitted diff. `dispatch.py` waits until the worker appends its section to the handoff (`## IMPLEMENTATION REPORT` or `## AUDIT VERDICT`) or Orca reports `worker_done` for its Dispatch. If the worker finished without its section, dispatch reads the worker's output: a quota or rate-limit stop falls back to another provider, anything else exits `1`. After `worker_timeout_minutes` (default 60) in `.agents/routing.json` it stops the worker and exits `1`. Do not consume `worker_done` mail for a Dispatch while `dispatch.py` is still waiting on it.
    - A non-zero exit means no usable verdict: exit `2` (quota) as in Step 3, exit `4` means the auditor changed files in the worktree (report it to the user and do not trust the verdict), any other code is an error to report. Never treat a missing verdict as `AUDIT PASSED`.
    - **If `AUDIT FAILED`:** Re-run Step 3 up to 2 retries (auto-escalating model tier & effort), then re-audit. If still failing after 2 retries, mark ticket `"BLOCKED"` in `docs/BOARD.json` and ask the user for guidance.
    - **If `AUDIT PASSED`:**
