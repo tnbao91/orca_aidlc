@@ -10,6 +10,7 @@ The repository is a template: copy it into a project, then let the Lead fill in 
 - [Requirements](#requirements)
 - [Setup](#setup)
 - [Repository layout](#repository-layout)
+- [Presets](#presets)
 - [Running a ticket](#running-a-ticket)
 - [Routing](#routing)
 - [Exit codes](#exit-codes)
@@ -96,6 +97,8 @@ docs/BOARD.json              Ticket backlog
 .agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
 .agents/scripts/media_gen.py   Image / video / audio / TTS generation
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
+.agents/presets/playable/    Playable ads preset: bridge, network adapters, build, packaging, gate
+docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
 .github/workflows/ci.yml     PR checks
 public/assets/               Generated media
 ```
@@ -107,6 +110,14 @@ Runtime files, all outside version control:
 - `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `history`.
 - `$(git rev-parse --git-dir)/aidlc-dispatch.lock`: held while a dispatch runs in this worktree; a stale lock (dead process or too old) is removed automatically.
 - `$(git rev-parse --git-common-dir)/aidlc-state/usage.json`: per-provider dispatch count, last use and quota cooldown, shared by all tickets and worktrees (guarded by `usage.lock`).
+
+## Presets
+
+A preset adds rules and a gate for one kind of work without changing the core workflow. A ticket opts in with a `PRESET: <name>` line in its handoff. `check_slop.py` then also loads `.agents/presets/<name>/slop_rules.json` (extra banned patterns and protected files), and the ticket's `VERIFY_CMD` runs the preset's own gate. An unknown preset fails the gate.
+
+| Preset | For | Docs |
+| --- | --- | --- |
+| `playable` | HTML5 playable ads for AppLovin, Unity Ads, Liftoff, Meta, Moloco, Mintegral, Google Ads and TikTok | [README](.agents/presets/playable/README.md), [standard](docs/presets/playable/STANDARD.md) |
 
 ## Running a ticket
 

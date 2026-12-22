@@ -1,0 +1,9 @@
+{
+  "name": "sample_playable",
+  "title": "Bubble Pop",
+  "entry": "src/main.js",
+  "storeUrls": {
+    "ios": "https://apps.apple.com/app/id000000000",
+    "android": "https://play.google.com/store/apps/details?id=com.example.sample"
+  }
+}

@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -6,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from aidlc_state import handoff_tamper, load_state
+from aidlc_state import handoff_tamper, load_state, parse_spec_tag
 
 BANNED_PATTERNS = [
     (r":\s*any\b|\bas\s+any\b", "Type escape ('any') is forbidden"),
@@ -32,6 +33,25 @@ PROTECTED_CONFIG = re.compile(
     r"|pyproject\.toml|setup\.cfg|ruff\.toml|\.ruff\.toml|mypy\.ini|pytest\.ini|tox\.ini|\.pre-commit-config\.yaml"
     r"|package\.json|jest\.config\.[^/]+|vitest\.config\.[^/]+|playwright\.config\.[^/]+)$"
 )
+
+PRESET_NAME = re.compile(r"^[a-z0-9_-]+$")
+
+def load_preset_rules(spec_text: str) -> tuple[dict, list[str]]:
+    preset = parse_spec_tag(spec_text, "PRESET").lower()
+    if not preset:
+        return {}, []
+    if not PRESET_NAME.match(preset):
+        return {}, [f"[UNKNOWN PRESET] '{preset}' is not a valid preset name."]
+    rules_file = Path(".agents/presets") / preset / "slop_rules.json"
+    if not rules_file.exists():
+        return {}, [f"[UNKNOWN PRESET] No rules at '{rules_file}' for PRESET: {preset}."]
+    try:
+        rules = json.loads(rules_file.read_text("utf-8"))
+        banned = [(re.compile(r["pattern"]), r["message"], tuple(r.get("paths", []))) for r in rules.get("banned", [])]
+        protected = tuple(rules.get("protected_config", []))
+    except (ValueError, KeyError, TypeError, re.error) as err:
+        return {}, [f"[UNKNOWN PRESET] '{rules_file}' is not valid: {err}"]
+    return {"name": preset, "banned": banned, "protected": protected}, []
 
 COMMENT_LINE_PATTERN = re.compile(r"^\s*(//|/\*|\*|#(?!\!|include|define|pragma))")
 
@@ -81,10 +101,10 @@ def get_changed_files(base: str, own_paths: tuple[str, ...]) -> list[str]:
     }
     return sorted(all_files)
 
-def protected_violation(f: str, allowed_files: set[str]) -> str | None:
+def protected_violation(f: str, allowed_files: set[str], preset_protected: tuple[str, ...] = ()) -> str | None:
     if f.startswith(PROTECTED_ALWAYS) or f in PROTECTED_FILES_ALWAYS:
         return f"[PROTECTED FILE] Workers may not modify gate, orchestration, docs or CI files: '{f}'"
-    if PROTECTED_CONFIG.search(f) and f not in allowed_files:
+    if (PROTECTED_CONFIG.search(f) or f in preset_protected) and f not in allowed_files:
         return f"[PROTECTED CONFIG] Tooling/config file changed without being listed in Allowed Files: '{f}'"
     return None
 
@@ -160,6 +180,8 @@ def main():
         if args.require_state:
             fatal.append("[NO STATE] Dispatch has no frozen spec for this ticket.")
     allowed_files, max_lines = parse_spec(spec_text)
+    preset, preset_errors = load_preset_rules(spec_text)
+    fatal.extend(preset_errors)
 
     if not live_text:
         fatal.append(f"[NO HANDOFF] Handoff file '{args.handoff}' is missing or empty.")
@@ -191,7 +213,7 @@ def main():
         errors.append("No source code changes detected.")
 
     for f in changed_files:
-        violation = protected_violation(f, allowed_files)
+        violation = protected_violation(f, allowed_files, preset.get("protected", ()))
         if violation:
             errors.append(violation)
         elif f not in allowed_files:
@@ -215,6 +237,9 @@ def main():
             for pattern, msg in BANNED_PATTERNS + SECURITY_PATTERNS:
                 if re.search(pattern, stripped):
                     errors.append(f"[GATE VIOLATION] {f}:{line_no} -> {msg} | Code: `{stripped[:80]}`")
+            for regex, msg, prefixes in preset.get("banned", []):
+                if (not prefixes or f.startswith(prefixes)) and regex.search(stripped):
+                    errors.append(f"[PRESET {preset['name'].upper()}] {f}:{line_no} -> {msg} | Code: `{stripped[:80]}`")
 
             if is_code_file and COMMENT_LINE_PATTERN.match(stripped):
                 if not re.search(r"https?://", stripped):

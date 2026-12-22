@@ -1,8 +1,8 @@
 # Playable Ads Standard
 
-- **Version:** `v0.2` (safe zone, TikTok SDK exception, render modes and performance proxy agreed; Mintegral checked against its own test guide)
+- **Version:** `v0.3` (CTA tap rule agreed: a tap on the play area never opens the store, a tap on a CTA or download button always does)
 - **Scope:** HTML5 playable ads, including interactive end cards, for AppLovin, Unity Ads, Meta, Mintegral, Google Ads, TikTok, Liftoff and Moloco.
-- **Status:** Rules and checks are agreed here first. The gate code that enforces them comes in a later ticket.
+- **Status:** Agreed. The gate that enforces it is the playable preset in `.agents/presets/playable/` (see its README).
 
 Network requirements were checked on 2026-12-22. Where a requirement comes only from a third-party page, the table in [Per-network requirements](#per-network-requirements) says so.
 
@@ -122,17 +122,17 @@ The bundle is built with tree-shaking and minification (esbuild or equivalent), 
 - **Check (static):** The game code must not contain `window.open`, `location.href`, `location.assign`, `location.replace`, `top.location`, a navigating `<a href>`, or `<form action>`. Store URLs may appear only in the MRAID adapters. Any hit fails.
 - **Check (runtime):** Each adapter's mock records CTA calls. Exactly the mapped call is made when the CTA is tapped. For Mintegral, the persistent button's rect is present in `uiRects()` in every sampled frame.
 
-### R8. No auto-redirect, no first-tap redirect
+### R8. No auto-redirect, no redirect from the play area
 
-The store opens only from a player tap on the CTA, and only after the player has interacted with the gameplay. The first tap never opens the store. Nothing opens the store without a tap, and no gameplay element secretly acts as a CTA.
+The store opens only when the player taps a CTA or download button. A tap on the play area never opens the store, whether it is the first tap or a later one, and no gameplay element secretly acts as a CTA. A tap on a CTA or download button always opens the store, at once, inside that tap's handler. Nothing opens the store without a tap.
+
+The game's own CTA appears only after the first gameplay input, and on the end screen (Unity: `mraid.open()` only after gameplay). Mintegral's persistent download button (R7a) is the one control visible from the start, and a tap on it opens the store like any CTA.
 
 - **Check (runtime):**
   - With no input for 30 s, there must be 0 CTA calls.
-  - Tapping the CTA's area as the very first input must make 0 CTA calls.
-  - Taps spread over the gameplay area before the CTA shows must make 0 CTA calls.
-  - After one gameplay interaction, a tap on the CTA must make exactly 1 call, made during that tap, not after a delay. Mintegral blocks a redirect that fires some seconds after a button tap.
-
-  On Mintegral the persistent download button (R7a) is on screen from the start, so the first-tap rule means a tap on it before any gameplay does nothing. Whether Mintegral's test tool accepts that is open question 1 in section 6.
+  - Before the first gameplay input, no rect with role `cta` is shown (Mintegral's `download` rect excepted).
+  - Taps spread over the play area, outside every CTA and download rect, must make 0 CTA calls, before and after a CTA shows.
+  - A tap on a CTA or download button must make exactly 1 call, during that tap, not after a delay. Mintegral blocks a redirect that fires some seconds after a button tap.
 
 ### R9. Responsive, safe-area layout
 
@@ -143,7 +143,7 @@ The store opens only from a player tap on the CTA, and only after the player has
   - Below the top 15% of the viewport.
   - Above the bottom 10%.
   - Outside a 60x60 px square in each top corner.
-- **Check (runtime):** The game reports its interactive rects through `window.__playable.uiRects()`, in CSS pixels, for both canvas-drawn and DOM UI. At 390x844, 844x390, 768x1024 and 1024x768, every rect must sit inside the safe zone. Screenshots of each viewport are saved for review.
+- **Check (runtime):** The game reports its interactive rects through `bridge.setUiRects()`, read by the gate as `window.__playable.uiRects()`, in CSS pixels, for both canvas-drawn and DOM UI. At 390x844, 844x390, 768x1024 and 1024x768, every rect must sit inside the safe zone. Screenshots of each viewport are saved for review.
 
 ### R10. No fake or custom close UI, no own loading screen
 
@@ -173,7 +173,7 @@ No custom or fake close button, fake system dialog, fake notification, false pro
 
 The ad runs on Android 5+ WebView and iOS 13+ Safari WebView, which is Unity's stated minimum and covers the others. Input uses Pointer Events, so every interaction (tap, drag, swipe) also works with a mouse in a desktop browser; Mintegral's test tool and Moloco's desktop placements need this.
 
-- **Check:** JS is transpiled to ES2018, verified with a syntax check (for example `es-check es2018`). The runtime checks in R5 to R11 run in Chromium plus WebKit (Playwright), portrait and landscape. The scripted interaction in R5 and R8 is run once with touch and once with a mouse, and both must complete.
+- **Check:** JS is transpiled to ES2018, verified with a syntax check (for example `es-check es2018`). The runtime checks in R5 to R11 run in Chromium plus WebKit (Playwright), portrait and landscape. The scripted interaction in R5 and R8 is run once with touch and once with a mouse, and both must complete: the game reports each accepted gameplay input with `bridge.progress()`, and the run fails if no input made progress.
 
 ### R14. Robustness
 
@@ -230,7 +230,7 @@ OPTIONAL: endcard,tutorial,retry,timer
 
 ## 6. Open questions
 
-1. **Mintegral persistent button on first tap:** Mintegral wants a small download button visible from the start (R7a), and R8 says the first tap never opens the store. Proposal: keep R8 for every network, and confirm with Mintegral's test tool on the first real build that a button which ignores a tap made before any gameplay passes review. If it does not pass, Mintegral gets an exception to R8.
+1. **Mintegral review of the persistent download button:** the first real build should go through Mintegral's test tool to confirm that the adapter's Download button and its placement pass their review.
 
 ## 7. Sources
 

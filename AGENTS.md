@@ -37,6 +37,7 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
      - Optional role overrides if requested by the user for this specific ticket:
        `IMPLEMENT_AGENT: <agent_name>` | `IMPLEMENT_EFFORT: <an effort that agent's model supports>`
        `AUDIT_AGENT: <agent_name>` | `AUDIT_EFFORT: <an effort that agent's model supports>`
+     - Optional `PRESET: <name>` for work with its own standard. For playable ads use `PRESET: playable`, start from `.agents/presets/playable/templates/handoff_playable.md`, and follow `.agents/presets/playable/README.md` (it adds `RENDER`, `NETWORKS` and `OPTIONAL`, and its `VERIFY_CMD` runs the playable gate).
      - **Allowed Files** (exact file paths, including test files and `public/assets/*`)
      - **Existing Helpers to Reuse** (enforce reuse over reinvention)
      - **Implementation Steps & Media Commands** (`.agents/scripts/media_gen.py` for `image` via Nano Banana 3 / GPT-Image / Seedream, `video`, `audio`, `tts`)
