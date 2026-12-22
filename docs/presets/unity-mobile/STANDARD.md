@@ -142,9 +142,9 @@ Gameplay numbers, such as speeds, costs, timers and level layouts, live in Scrip
 - The agent changes a scene, prefab, material, animation or animator controller only when the ticket lists it in Allowed Files. Binary art is never changed.
 - After any change, no scene or prefab may have a missing script or a broken reference.
 - **Check:**
-  - The preset's Editor script runs with `-executeMethod`. It opens every scene in Build Settings and every prefab under `Assets/`, and fails on a missing script, a missing prefab or a null reference in a field marked `[SerializeField]` or `[Required]`.
+  - The preset's Editor script runs with `-executeMethod`. It opens every scene in Build Settings and every prefab under `Assets/`, and fails on a missing script, a missing prefab, or a serialized reference that points to a deleted asset.
   - Changed `.unity` and `.prefab` files must still parse as Unity YAML.
-  - Binary files (`.png`, `.psd`, `.fbx`, `.wav` and similar) changed in the diff fail unless they are under `public/assets/` and listed.
+  - A changed binary file (`.png`, `.psd`, `.fbx`, `.wav` and similar) fails, because art stays with the user.
 
 ### U13. Packages and SDKs
 
