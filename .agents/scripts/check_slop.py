@@ -5,6 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+from aidlc_state import handoff_tamper, load_state
+
 BANNED_PATTERNS = [
     (r":\s*any\b|\bas\s+any\b", "Type escape ('any') is forbidden"),
     (r"@ts-ignore|@ts-expect-error|#\s*type:\s*ignore", "Type suppression comment is forbidden"),
@@ -32,13 +35,7 @@ PROTECTED_CONFIG = re.compile(
 
 COMMENT_LINE_PATTERN = re.compile(r"^\s*(//|/\*|\*|#(?!\!|include|define|pragma))")
 
-def parse_handoff(handoff_path: Path) -> tuple[str, set[str], int, str]:
-    if not handoff_path.exists():
-        return "", set(), 0, ""
-
-    text = handoff_path.read_text("utf-8")
-    m_base = re.search(r"^BASE_SHA:\s*([0-9a-fA-F]{7,40})\s*$", text, re.MULTILINE)
-    base_sha = m_base.group(1) if m_base else ""
+def parse_spec(text: str) -> tuple[set[str], int]:
     allowed_files: set[str] = set()
     max_lines = 400
 
@@ -62,7 +59,7 @@ def parse_handoff(handoff_path: Path) -> tuple[str, set[str], int, str]:
                 if cleaned and "/" in cleaned:
                     allowed_files.add(cleaned.split()[0])
 
-    return text, allowed_files, max_lines, base_sha
+    return allowed_files, max_lines
 
 def resolve_base(base: str) -> str | None:
     ok = subprocess.run(["git", "cat-file", "-e", f"{base}^{{commit}}"], capture_output=True).returncode == 0
@@ -136,7 +133,8 @@ def verify_visual_evidence(handoff_path: Path, text: str) -> list[str]:
 def main():
     parser = argparse.ArgumentParser(description="Hard Gate: Anti-Slop, Scope, Security, Comments & Visual Evidence Checker")
     parser.add_argument("--handoff", required=True, help="Path to active handoff markdown file")
-    parser.add_argument("--base", default=None, help="Commit the ticket started from (defaults to BASE_SHA in the handoff)")
+    parser.add_argument("--base", default=None, help="Commit the ticket started from (defaults to the dispatcher state)")
+    parser.add_argument("--require-state", action="store_true", help="Fail unless dispatch has frozen this ticket's spec")
     args = parser.parse_args()
 
     toplevel = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
@@ -146,19 +144,32 @@ def main():
     handoff_path = Path(args.handoff).resolve()
     os.chdir(toplevel.stdout.strip())
 
-    handoff_text, allowed_files, max_lines, handoff_base = parse_handoff(handoff_path)
-
+    live_text = handoff_path.read_text("utf-8") if handoff_path.exists() else ""
+    state = load_state(handoff_path)
     fatal: list[str] = []
-    if not handoff_text:
+    tamper: list[str] = []
+    if state:
+        spec_text = state["spec"]
+        tamper = handoff_tamper(live_text, spec_text)
+        base_arg = state["base_sha"]
+        if args.base and args.base != base_arg:
+            fatal.append(f"[BAD BASE] --base {args.base} differs from the dispatcher's base {base_arg}.")
+    else:
+        spec_text = live_text
+        base_arg = args.base or ""
+        if args.require_state:
+            fatal.append("[NO STATE] Dispatch has no frozen spec for this ticket.")
+    allowed_files, max_lines = parse_spec(spec_text)
+
+    if not live_text:
         fatal.append(f"[NO HANDOFF] Handoff file '{args.handoff}' is missing or empty.")
-    if handoff_text and not allowed_files:
+    if spec_text and not allowed_files:
         fatal.append("[NO SCOPE] Could not parse any Allowed Files from the handoff. Refusing to run without a scope.")
-    if handoff_text and max_lines <= 0:
+    if spec_text and max_lines <= 0:
         fatal.append("[NO BUDGET] MAX_NET_LINES must be a positive number.")
-    base_arg = args.base or handoff_base
     base = resolve_base(base_arg) if base_arg else None
     if not base_arg:
-        fatal.append("[NO BASE] No --base given and no BASE_SHA in the handoff.")
+        fatal.append("[NO BASE] No --base given and no dispatcher state for this ticket.")
     elif not base:
         fatal.append(f"[BAD BASE] '{base_arg}' is not a commit that HEAD descends from.")
     if fatal:
@@ -173,7 +184,7 @@ def main():
         rel_handoff = str(handoff_path)
     own_evidence = str(Path(rel_handoff).parent / Path(rel_handoff).stem.replace("handoff_", "evidence_"))
     changed_files = get_changed_files(base, (rel_handoff, own_evidence))
-    errors: list[str] = []
+    errors: list[str] = list(tamper)
     total_added_lines = 0
 
     if not changed_files:
@@ -220,7 +231,7 @@ def main():
     if total_added_lines > max_lines:
         errors.append(f"[BLOAT] Added {total_added_lines} lines, exceeding MAX_NET_LINES ({max_lines}). Refactor concisely.")
 
-    errors.extend(verify_visual_evidence(handoff_path, handoff_text))
+    errors.extend(verify_visual_evidence(handoff_path, spec_text))
 
     if errors:
         print("HARD GATE FAILED:", file=sys.stderr)

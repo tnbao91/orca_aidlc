@@ -26,7 +26,7 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
 
 1. **Git Outdate Guard:**
    - Compare the ticket's `prd_version` and `arch_version` in `docs/BOARD.json` against the latest headers in `docs/PRD.md` and `docs/ARCHITECTURE.md` (and check `git log -p -n 3 docs/`).
-   - If outdated, inspect the `git diff` of `docs/`, update the ticket's scope/versions in `docs/BOARD.json`, and include a `## SPEC DELTA` section in `.agents/handoff_<session_id>_<ticket_id>.md`.
+   - If outdated, inspect the `git diff` of `docs/`, update the ticket's scope/versions in `docs/BOARD.json`, and include a `## SPEC DELTA` section in `.agents/handoff_<session_id>_<ticket_id>.md`. If the ticket was already dispatched, run the next `dispatch.py` call with `--refresh-spec` so the edited spec is frozen again.
 
 2. **Write Atomic Handoff Spec (`.agents/handoff_<session_id>_<ticket_id>.md`):**
    - Must include:
@@ -47,21 +47,25 @@ For each `PENDING` ticket whose `depends_on` are all `DONE`:
    - Run: `python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_<session_id>_<ticket_id>.md`
    - Pass optional `--agent` / `--effort` CLI flags if the user explicitly requested a specific model for this run. `--agent` names an agent in `.orca/config.json`; each agent there lists its Orca `orca_agent`, exact `model` id and supported `efforts` (from `orca agent models --json`). An explicit effort the model does not support exits `1`; a routed effort is moved to the nearest supported level.
    - The implementer must pass BOTH the Verification Command and `.agents/scripts/check_slop.py` (exit code 0).
-   - `dispatch.py` writes `BASE_SHA` into the handoff on the first implement run and re-runs `check_slop.py` itself after the worker finishes. Act on its exit code:
+   - On the first implement run `dispatch.py` freezes the handoff spec, `BASE_SHA`, the failure count and the last implementer's provider in a state file under `$(git rev-parse --git-common-dir)/aidlc-state/<session_id>_<ticket_id>.json`. Dispatch and `check_slop.py` read the tags, Allowed Files and `MAX_NET_LINES` from that frozen spec, never from tags in the live handoff. Workers may only append to the handoff; a changed spec or any `KEY: value` tag line they append fails the gate as `[HANDOFF TAMPER]`. To change the spec yourself, edit the handoff and pass `--refresh-spec`.
+   - Dispatch re-runs `check_slop.py` after the worker finishes. Act on its exit code:
      - `0`: worker finished and the gate passed. Go to Step 4.
      - `1`: dispatch or worker error. Do NOT audit. Report the error to the user.
      - `2`: every attempt hit quota or rate limits. Do NOT audit and do NOT retry right away. Tell the user which providers were exhausted.
-     - `3`: worker finished but the gate failed when dispatch re-ran it. Do NOT audit. Copy the gate errors under `## AUDIT FEEDBACK` in the handoff and re-run Step 3. This counts toward the 2 retries in Step 4.
+     - `3`: the gate failed when dispatch re-ran it. Dispatch has appended `## GATE FEEDBACK` to the handoff and counted a failed attempt. Do NOT audit; re-run Step 3, which escalates one tier per failed attempt.
+     - `6`: BLOCKED (see Step 4).
 
 4. **Dispatch Isolated Auditor Worker:**
    - Run: `python3 .agents/scripts/dispatch.py --role audit --handoff .agents/handoff_<session_id>_<ticket_id>.md`
    - Cross-provider independence is enforced automatically by `dispatch.py`.
    - Both workers run in this worktree (`--worktree current`), so the auditor sees the implementer's uncommitted diff. `dispatch.py` waits until the worker appends its section to the handoff (`## IMPLEMENTATION REPORT` or `## AUDIT VERDICT`) or Orca reports `worker_done` for its Dispatch. If the worker finished without its section, dispatch reads the worker's output: a quota or rate-limit stop falls back to another provider, anything else exits `1`. After `worker_timeout_minutes` (default 60) in `.agents/routing.json` it stops the worker and exits `1`. Do not consume `worker_done` mail for a Dispatch while `dispatch.py` is still waiting on it.
    - A non-zero exit means no usable verdict: exit `2` (quota) as in Step 3, exit `4` means the auditor changed files in the worktree (report it to the user and do not trust the verdict), any other code is an error to report. Never treat a missing verdict as `AUDIT PASSED`.
-   - **If `AUDIT FAILED`:** Re-run Step 3 up to 2 retries (auto-escalating model tier & effort), then re-audit. If still failing after 2 retries, mark ticket `"BLOCKED"` in `docs/BOARD.json` and ask the user for guidance.
+   - Audit exit codes: `0` AUDIT PASSED, `5` AUDIT FAILED (a failed attempt is counted), `6` BLOCKED.
+   - **If `AUDIT FAILED` (exit `5`):** Re-run Step 3, then re-audit. Each failed gate or audit raises the implementer one tier and its effort.
+   - **If BLOCKED (exit `6`, after 3 failed attempts from the gate or the audit):** Mark the ticket `"BLOCKED"` in `docs/BOARD.json` and ask the user for guidance. Dispatch refuses further runs until you pass `--reset` after the user decides.
    - **If `AUDIT PASSED`:**
-     - If `VISUAL_REVIEW: REQUIRED`: Set status to `"PENDING_USER_REVIEW"` in `docs/BOARD.json` and present the screenshot/video paths in `.agents/evidence_<session_id>_<ticket_id>/` to the user. Wait for explicit user approval before marking `"DONE"` and deleting both `handoff` and `evidence`.
-     - Otherwise: Set status to `"DONE"` in `docs/BOARD.json`, delete `.agents/handoff_<session_id>_<ticket_id>.md`, and report a concise summary.
+     - If `VISUAL_REVIEW: REQUIRED`: Set status to `"PENDING_USER_REVIEW"` in `docs/BOARD.json` and present the screenshot/video paths in `.agents/evidence_<session_id>_<ticket_id>/` to the user. Wait for explicit user approval before marking `"DONE"` and deleting the `handoff`, the `evidence` and the ticket's state file.
+     - Otherwise: Set status to `"DONE"` in `docs/BOARD.json`, delete `.agents/handoff_<session_id>_<ticket_id>.md` and the ticket's state file, and report a concise summary.
 
 ## 4. BUG-TO-TEST PROTOCOL & DETERMINISTIC MEMORY
 - **Zero Repeated Bugs:** Every bug reported by the user, CI, or Audit MUST be fixed via Red-to-Green TDD: write a failing regression test reproducing the exact bug first, then fix `src/` until all tests pass.
