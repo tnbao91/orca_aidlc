@@ -1,0 +1,123 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+
+
+class Repo:
+    def __init__(self, allowed, max_lines=50, routing=None):
+        self.root = Path(tempfile.mkdtemp(prefix="check-slop-test-"))
+        r = self.root
+        shutil.copytree(HERE, r / ".agents" / "scripts", ignore=shutil.ignore_patterns("__pycache__", "test_*.py"))
+        (r / ".agents" / "routing.json").write_text(json.dumps(routing or {}))
+        (r / ".gitignore").write_text(".agents/handoff_*.md\n.agents/evidence_*/\n")
+        (r / "README").write_text("base\n")
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        listed = "\n".join(f"- `{a}`" for a in allowed)
+        self.handoff = r / ".agents" / "handoff_s_t_T01.md"
+        self.handoff.write_text(f"COMPLEXITY: LOW\nMAX_NET_LINES: ~{max_lines}\n\n## Allowed Files\n{listed}\n")
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, env=env)
+
+    def write(self, rel, data):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, bytes):
+            p.write_bytes(data)
+        else:
+            p.write_text(data)
+
+    def gate(self):
+        res = subprocess.run(
+            [sys.executable, ".agents/scripts/check_slop.py", "--handoff", str(self.handoff), "--base", "HEAD"],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        return res.returncode, res.stdout + res.stderr
+
+    def close(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+class StructuralTest(unittest.TestCase):
+    def run_case(self, rel, code, expect_fail, needle=None, **kw):
+        repo = Repo([rel], **kw)
+        try:
+            repo.write(rel, code)
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1 if expect_fail else 0, out)
+            if needle:
+                self.assertIn(needle, out)
+        finally:
+            repo.close()
+
+    def test_js_call_split_across_lines(self):
+        self.run_case("src/a.js", "const run = (s) =>\n  eval\n  (s);\nexport default run;\n", True, "split across lines")
+
+    def test_python_shell_true_split_across_lines(self):
+        self.run_case("src/a.py", "import subprocess\n\n\ndef go(cmd):\n    subprocess.run(\n        cmd,\n        shell=True,\n    )\n", True, "shell=True")
+
+    def test_empty_catch_split_across_lines(self):
+        self.run_case("src/a.ts", "export function f(g: () => void) {\n  try {\n    g();\n  } catch (e) {\n  }\n}\n", True, "Empty catch")
+
+    def test_strings_and_comments_add_no_structural_hits(self):
+        repo = Repo(["src/a.js"])
+        try:
+            repo.write("src/a.js", "export const help = 'window' +\n  '.open(';\n/* eval\n  (x) */\nexport const n = 1;\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 0, out)
+        finally:
+            repo.close()
+
+    def test_csharp_split_and_verbatim_string(self):
+        self.run_case("src/A.cs", 'public class A {\n  string s = @"eval(""x"")";\n  void Go() {\n    eval\n      (s);\n  }\n}\n', True, "split across lines")
+
+
+class BinaryTest(unittest.TestCase):
+    def test_binary_not_counted_as_lines(self):
+        repo = Repo(["src/a.js", "src/icon.bin"], max_lines=5)
+        try:
+            repo.write("src/a.js", "export const a = 1;\n")
+            repo.write("src/icon.bin", bytes(range(256)) * 40 + b"\n" * 500 + b"eval(x)\nTODO\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("+1/5 lines", out)
+        finally:
+            repo.close()
+
+    def test_binary_over_cap_fails(self):
+        repo = Repo(["src/big.bin"], routing={"max_binary_file_kb": 1})
+        try:
+            repo.write("src/big.bin", bytes(range(256)) * 20)
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("[BINARY TOO LARGE]", out)
+        finally:
+            repo.close()
+
+    def test_modified_tracked_binary(self):
+        repo = Repo(["src/data.bin"], routing={"max_binary_file_kb": 1})
+        try:
+            repo.write("src/data.bin", bytes(range(256)))
+            repo.git("add", "-A")
+            repo.git("commit", "-qm", "bin")
+            repo.write("src/data.bin", bytes(range(256)) * 10)
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("[BINARY TOO LARGE]", out)
+        finally:
+            repo.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

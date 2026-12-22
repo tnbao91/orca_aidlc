@@ -204,11 +204,13 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - **Scope:** a file outside Allowed Files. A markdown file outside Allowed Files is reported as unsolicited markdown.
 - **Banned code in added lines:** `any` and type suppressions, TODO/FIXME/XXX, `NotImplementedError` stubs, empty `catch {}`, `except: pass`, skipped tests.
 - **Security in added lines:** hardcoded keys (`sk-…`, `AKIA…`, private keys), `eval`/`exec`, `dangerouslySetInnerHTML`, `shell=True`.
+- **Banned code split across lines:** for Python (its own tokenizer) and C-like languages (JS/TS, C#, Java, Go, Rust, Swift, Kotlin, C/C++), the gate also blanks out comments and strings, joins the code into one stream and runs the same patterns, so `eval\n(x)` or `subprocess.run(\n cmd,\n shell=True)` is caught when it touches an added line.
+- **Binary files:** detected with `git diff --numstat`. They are not scanned or counted in `MAX_NET_LINES`; outside `public/assets/` each one must be at most `max_binary_file_kb` (default 2048 KB).
 - **Comments:** comment lines in code files unless they contain a URL.
 - **Test tampering:** removed assertions in test or spec files.
 - **Bloat:** more added lines than `MAX_NET_LINES` (`public/assets/` is not counted).
 - **Visual evidence:** when `VISUAL_REVIEW: REQUIRED`, at least one screenshot and one `.webm`/`.mp4` in the evidence folder.
-- **Handoff tamper:** the frozen spec part of the handoff changed, text was added to it outside a new `##` section, or a `KEY: value` tag line (`BASE_SHA`, `AUDIT_AGENT`, `RISK`, `VERIFY_CMD`, …) was appended.
+- **Handoff tamper:** the frozen spec part of the handoff changed, text was added to it outside a new `##` section, a `KEY: value` tag line (`BASE_SHA`, `AUDIT_AGENT`, `RISK`, `VERIFY_CMD`, …) was appended, a preset tag with a valid value was appended in any case, or the state file's spec no longer matches the tags dispatch saved with it.
 
 ## Configuration
 
@@ -233,7 +235,7 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - `provider_groups`: `subscription` providers are always tried before `payg` providers.
 - `quota_cooldown_minutes`: how long a provider is skipped after a quota or rate-limit failure (default 60).
 - `complexity_map`: target tier and effort per complexity.
-- Optional keys: `worker_timeout_minutes` (default 60), `worker_poll_seconds` (default 15) and `verify_timeout_minutes` (default 20, per `VERIFY_CMD`).
+- Optional keys: `worker_timeout_minutes` (default 60), `worker_poll_seconds` (default 15), `verify_timeout_minutes` (default 20, per `VERIFY_CMD`) and `max_binary_file_kb` (default 2048, the size cap for binary files outside `public/assets/`).
 
 **`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents` and `pytest` (a run with no tests collected passes). Every step can fail the PR.
 
@@ -250,8 +252,7 @@ Core workflow:
 
 The hard gate:
 
-- **Checks are per-line patterns, not a parser.** `check_slop.py` scans each added line with regular expressions, so a banned call split across lines, or built from strings at runtime, is not caught. The auditor is the backstop.
-- **New binary files are read as text.** A new file outside `public/assets/` is scanned and counted line by line even when it is binary, which can inflate `MAX_NET_LINES` or raise false hits. Keep generated media in `public/assets/`.
+- **The gate matches patterns, not meaning.** Comments and strings are blanked and lines joined before matching, so a banned call split across lines is caught, but a call built from strings at runtime (`window["ev" + "al"]`) is not. In JS a regex literal that holds a quote can confuse the scan of the rest of that file; the line-by-line scan still runs there. The auditor is the backstop.
 - **Tags written after the spec are ignored, and flagged only when they look like real tags.** Dispatch saves the spec's tags in the state file, and every reader (dispatch, `check_slop.py`, the preset gates) reads that frozen copy. A tag line a worker appends, in any case, fails the gate when its value is one the tag accepts (`build: android`), so report lines such as `Tests: 5 passed` stay allowed. Without a state file, `check_slop.py` and the preset gates refuse a handoff that already holds worker output.
 
 Media and presets:
