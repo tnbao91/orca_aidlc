@@ -7,10 +7,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 sys.dont_write_bytecode = True
-from aidlc_state import MAX_FAILURES, load_state, parse_spec_tag, save_state, state_digest, state_path
+from aidlc_state import (
+    MAX_FAILURES, load_state, mark_quota, parse_spec_tag, read_usage, record_dispatch, save_state, state_digest, state_path,
+    utc_now,
+)
 
 ROUTING_FILE = Path(".agents/routing.json")
 ORCA_CONFIG_FILE = Path(".orca/config.json")
@@ -36,31 +38,57 @@ def get_available_catalog(cfg: dict, excluded_providers: set[str]) -> list[dict]
         available.append(item)
     return available
 
-def is_deepseek_peak(cfg: dict) -> bool:
-    sched = cfg["schedule"]
-    now = datetime.datetime.now(ZoneInfo(sched.get("peak_timezone", "UTC")))
-    if now.weekday() not in sched.get("peak_weekdays", [0, 1, 2, 3, 4]):
-        return False
-    return any(s <= now.hour < e for s, e in sched.get("peak_windows_utc", [[1, 4], [6, 10]]))
+def provider_groups(cfg: dict) -> list[list[str]]:
+    groups = cfg.get("provider_groups") or {
+        "subscription": cfg.get("schedule", {}).get("subscription_providers", []),
+        "payg": cfg.get("schedule", {}).get("payg_providers", []),
+    }
+    ordered = [list(groups.get("subscription", [])), list(groups.get("payg", []))]
+    known = set(ordered[0]) | set(ordered[1])
+    others = sorted({c["provider"] for c in cfg["catalog"]} - known)
+    return ordered + ([others] if others else [])
+
+def cooling_down(usage: dict, provider: str) -> bool:
+    until = usage.get(provider, {}).get("quota_until")
+    return bool(until) and until > utc_now().isoformat(timespec="seconds")
 
 def pick_best_candidate(
     candidates: list[dict],
     target_tier: int,
-    preferred_providers: list[str],
+    groups: list[list[str]],
+    usage: dict,
     exclude_provider: str | None = None,
 ) -> dict:
-    pool = [c for c in candidates if c["provider"] != exclude_provider] or candidates
-    available_tiers = sorted({c["tier"] for c in pool})
-    chosen_tier = min(
-        available_tiers,
-        key=lambda t: (0 if t == target_tier else (1 if t > target_tier else 2), abs(t - target_tier)),
-    )
-    tier_pool = [c for c in pool if c["tier"] == chosen_tier]
+    order = [p for group in groups for p in group]
 
-    def score(item: dict) -> int:
-        return preferred_providers.index(item["provider"]) if item["provider"] in preferred_providers else 99
+    def choose(pool: list[dict]) -> dict:
+        available_tiers = sorted({c["tier"] for c in pool})
+        chosen_tier = min(
+            available_tiers,
+            key=lambda t: (0 if t == target_tier else (1 if t > target_tier else 2), abs(t - target_tier)),
+        )
+        tier_pool = [c for c in pool if c["tier"] == chosen_tier]
 
-    return sorted(tier_pool, key=score)[0]
+        def score(item: dict) -> tuple[int, str, int]:
+            stats = usage.get(item["provider"], {})
+            rank = order.index(item["provider"]) if item["provider"] in order else len(order)
+            return (stats.get("dispatches", 0), stats.get("last_used", ""), rank)
+
+        return min(tier_pool, key=score)
+
+    for respect_cooldown in (True, False):
+        for group in groups:
+            pool = [
+                c for c in candidates
+                if c["provider"] in group and c["provider"] != exclude_provider
+                and not (respect_cooldown and cooling_down(usage, c["provider"]))
+            ]
+            if pool:
+                if not respect_cooldown and "cooldown" not in _warned:
+                    _warned.add("cooldown")
+                    print("[Dispatch] WARNING: every usable provider is cooling down after a quota hit; trying anyway.", file=sys.stderr)
+                return choose(pool)
+    return choose(candidates)
 
 def run_gate(handoff_path: Path) -> tuple[bool, str]:
     res = subprocess.run(
@@ -209,16 +237,16 @@ def run_with_fallback(
     base_sha = state["base_sha"]
     failures = state.get("failures", 0)
     excluded_providers: set[str] = set()
-    sub_providers = cfg["schedule"]["subscription_providers"]
-    payg_providers = cfg["schedule"]["payg_providers"]
-    preferred = (sub_providers + payg_providers) if (role == "audit" or is_deepseek_peak(cfg)) else (payg_providers + sub_providers)
+    groups = provider_groups(cfg)
+    cooldown_minutes = float(cfg.get("quota_cooldown_minutes", 60))
     timeout_s = float(cfg.get("worker_timeout_minutes", 60)) * 60
     poll_s = float(cfg.get("worker_poll_seconds", 15))
     ticket = handoff_path.stem.replace("handoff_", "")
-    max_attempts = 4
+    max_attempts = max(4, len({c["provider"] for c in cfg["catalog"]}))
 
     for attempt in range(max_attempts):
         candidates = get_available_catalog(cfg, excluded_providers)
+        usage = read_usage()
         if not candidates:
             print("ERROR: All enabled providers exhausted or rate-limited.", file=sys.stderr)
             sys.exit(2 if excluded_providers else 1)
@@ -231,7 +259,7 @@ def run_with_fallback(
             if failures:
                 effort = "medium" if effort == "low" else "high"
 
-            chosen = pick_best_candidate(candidates, target_tier, preferred)
+            chosen = pick_best_candidate(candidates, target_tier, groups, usage)
             agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "IMPLEMENT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
@@ -255,7 +283,7 @@ def run_with_fallback(
             target_tier = 1 if risk == "HIGH" else 2
             effort = "high" if risk == "HIGH" else "medium"
 
-            chosen = pick_best_candidate(candidates, target_tier, preferred, exclude_provider=last_impl or None)
+            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=last_impl or None)
             agent = override_agent or parse_spec_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
             explicit_effort = override_effort or parse_spec_tag(spec, "AUDIT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
@@ -295,10 +323,12 @@ def run_with_fallback(
             if any(tok in combined for tok in QUOTA_TOKENS) and not override_agent:
                 print(f"[Dispatch] Provider '{provider}' hit quota/rate limit. Auto-falling back...", file=sys.stderr)
                 excluded_providers.add(provider)
+                mark_quota(provider, cooldown_minutes)
                 continue
             print(start_res.stderr or start_res.stdout, file=sys.stderr)
             sys.exit(1)
 
+        record_dispatch(provider)
         state["history"].append({"event": "start", "role": role, "agent": agent, "provider": provider,
                                  "tier": chosen["tier"], "effort": effort, "at": now_iso()})
         if role == "implement":
@@ -325,6 +355,7 @@ def run_with_fallback(
             if any(tok in output for tok in QUOTA_TOKENS) and not override_agent:
                 print(f"[Dispatch] Worker on '{provider}' stopped on quota/rate limit. Auto-falling back...", file=sys.stderr)
                 excluded_providers.add(provider)
+                mark_quota(provider, cooldown_minutes)
                 continue
             print(
                 f"ERROR: Worker finished without appending {heading}. "

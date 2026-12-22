@@ -47,8 +47,8 @@ The flow, step by step:
 
 1. **Inception.** You describe a feature. The Lead asks clarifying questions, updates `docs/PRD.md` and `docs/ARCHITECTURE.md` (bumping `Version: vX.Y`), then splits the work into small, dependency-ordered tickets in `docs/BOARD.json`.
 2. **Handoff.** For each ready ticket the Lead writes `.agents/handoff_<session>_<ticket>.md` with `COMPLEXITY`, `RISK`, `VISUAL_REVIEW`, `MAX_NET_LINES`, optional agent/effort overrides, the **Allowed Files**, the steps and the verification command.
-3. **Implement.** `dispatch.py --role implement` freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the provider schedule, and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
-4. **Wait.** Dispatch waits until the worker appends `## IMPLEMENTATION REPORT` to the handoff or Orca posts `worker_done` for that dispatch. A worker that ends without a report is read with `worker-read`. A quota stop falls back to the next provider. Anything else, or a timeout, exits `1`, and a timed-out worker is stopped.
+3. **Implement.** `dispatch.py --role implement` freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the shared usage ledger (subscriptions first, least-used provider first), and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
+4. **Wait.** Dispatch waits until the worker appends `## IMPLEMENTATION REPORT` to the handoff or Orca posts `worker_done` for that dispatch. A worker that ends without a report is read with `worker-read`. A quota stop puts that provider on cooldown and falls back to the next one. Anything else, or a timeout, exits `1`, and a timed-out worker is stopped.
 5. **Gate.** Dispatch re-runs `check_slop.py --require-state`. A failure appends `## GATE FEEDBACK` to the handoff and counts as one failed attempt.
 6. **Audit.** `dispatch.py --role audit` starts an auditor from a different provider in the same worktree, so it sees the uncommitted diff. It must append `## AUDIT VERDICT` whose first line is `AUDIT PASSED` or `AUDIT FAILED`. If the auditor changes any file, its verdict is rejected.
 7. **Escalation.** Each failed gate or audit raises the next implementer one tier and its effort. After 3 failures the ticket is `BLOCKED` and dispatch refuses to run until the Lead passes `--reset` after asking you.
@@ -88,7 +88,7 @@ docs/PRD.md                  Product / game requirements (versioned)
 docs/ARCHITECTURE.md         Stack, naming rules, learned rules (versioned)
 docs/BOARD.json              Ticket backlog
 .orca/config.json            Agents: Orca agent id, model id, supported efforts, provider
-.agents/routing.json         Catalog by tier, provider switches, peak schedule, complexity map
+.agents/routing.json         Catalog by tier, provider switches and groups, quota cooldown, complexity map
 .agents/scripts/dispatch.py  Routing, worker start/wait, gate re-run, audit, escalation
 .agents/scripts/check_slop.py  Hard gate
 .agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
@@ -103,6 +103,7 @@ Runtime files, all outside version control:
 - `.agents/handoff_<session>_<ticket>.md`: the spec plus worker reports (gitignored).
 - `.agents/evidence_<session>_<ticket>/`: screenshots and video (gitignored).
 - `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `history`.
+- `$(git rev-parse --git-common-dir)/aidlc-state/usage.json`: per-provider dispatch count, last use and quota cooldown, shared by all tickets and worktrees (guarded by `usage.lock`).
 
 ## Running a ticket
 
@@ -139,22 +140,21 @@ Agents by tier (1 is strongest), with the model ids from `.orca/config.json`:
 How dispatch picks:
 
 - **Target tier:** `complexity_map` gives the tier and effort (LOW 4/low, MEDIUM 3/medium, HIGH 2/high, CRITICAL 1/high). Each earlier failure moves the tier up by one (minimum 1) and raises effort from low to medium, or otherwise to high.
-- **Missing tier:** if no enabled agent sits at the target tier, the nearest weaker tier is used first, then a stronger one.
-- **Provider order:** off-peak, pay-as-you-go providers (`deepseek`) come first, then `google`, `anthropic`, `openai`. During the DeepSeek peak windows (`peak_windows_utc`, weekdays) and for every audit, subscription providers come first.
-- **Audit:** RISK HIGH targets tier 1, otherwise tier 2, with effort high or medium, and never the implementer's provider when another is available.
+- **Subscriptions first:** the providers in `provider_groups.subscription` (`google`, `anthropic`, `openai`) are always tried before `provider_groups.payg` (`deepseek`). DeepSeek is used only when no subscription provider can take the job.
+- **Rotation:** among the providers in a group, dispatch picks the one with the fewest dispatches in `usage.json`, then the one used longest ago, so usage goes down evenly across your subscriptions instead of one provider taking everything.
+- **Missing tier:** if no usable agent in the group sits at the target tier, the nearest weaker tier is used first, then a stronger one. A subscription agent at another tier still beats DeepSeek.
+- **Quota cooldown:** a quota or rate-limit failure marks that provider for `quota_cooldown_minutes` (default 60) and dispatch retries with the next provider, up to one attempt per provider. Later tickets skip a cooling provider. If every provider is cooling down, dispatch tries them anyway and warns.
+- **Audit:** RISK HIGH targets tier 1, otherwise tier 2, with effort high or medium, using the same subscription-first rotation and never the implementer's provider while another one is usable.
 - **Effort fitting:** a routed effort the model lacks moves to the nearest supported level (for example `medium` becomes `high` on `dsh`). An explicit one exits `1`.
-- **Quota fallback:** a quota or rate-limit failure excludes that provider and retries, up to 4 attempts.
 
-Default picks with the current config:
+Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and audited:
 
-| Complexity | Off-peak (1st / 2nd / 3rd attempt) | DeepSeek peak |
+| Ticket | Implementer | Auditor |
 | --- | --- | --- |
-| LOW | deepseek-flash / sonnet / deepseek-pro | helium / sonnet / neon |
-| MEDIUM | sonnet / deepseek-pro / carbon | sonnet / neon / carbon |
-| HIGH | deepseek-pro / carbon / carbon | neon / carbon / carbon |
-| CRITICAL | carbon / carbon / carbon | carbon / carbon / carbon |
-
-Auditor: opus when the implementer was Google, otherwise neon (RISK HIGH: fable when the implementer was Google, otherwise carbon).
+| LOW 1, 2, 3 | helium, luna, haiku | opus, neon, sol |
+| LOW 4 to 9 | same cycle | same cycle |
+| MEDIUM 1 to 6 | sonnet, terra, terra, sonnet, sonnet, terra | neon, opus, neon, sol, neon, neon |
+| Total dispatches | google 10, anthropic 10, openai 10, deepseek 0 | |
 
 ## Exit codes
 
@@ -204,7 +204,8 @@ Auditor: opus when the implementer was Google, otherwise neon (RISK HIGH: fable 
 
 - `providers`: switch a provider on or off.
 - `catalog`: agent, provider and tier.
-- `schedule`: peak timezone, weekdays and hour windows, plus which providers are subscription and which are pay-as-you-go.
+- `provider_groups`: `subscription` providers are always tried before `payg` providers.
+- `quota_cooldown_minutes`: how long a provider is skipped after a quota or rate-limit failure (default 60).
 - `complexity_map`: target tier and effort per complexity.
 - Optional keys: `worker_timeout_minutes` (default 60) and `worker_poll_seconds` (default 15).
 
@@ -216,6 +217,7 @@ Auditor: opus when the implementer was Google, otherwise neon (RISK HIGH: fable 
 - **The state file can still be edited by a worker.** Workers have a shell in the same worktree, so a worker could edit `.git/aidlc-state/`. Dispatch notices only if the file changes while it is watching that worker.
 - **The dispatch id key is unverified.** Dispatch reads it as `dispatchId`/`dispatch_id` from `worker-start --json`, which has not been confirmed on a real run yet. Without it, dispatch still works by waiting for the handoff section, but it cannot detect `worker_done` or stop a timed-out worker.
 - **Dispatch does not re-run the verification command.** It re-runs only the gate. Tests are run by the worker and checked by the auditor and CI.
+- **Rotation counts dispatches, not tokens.** A long ticket and a short one count the same. Two dispatches started at the same moment may both pick the same provider, because the count is recorded only after a worker starts.
 - **One Lead per worktree.** Two Lead sessions in the same worktree would mix their diffs.
 - **The Python CI steps do not block.** They end in `|| true`.
 
