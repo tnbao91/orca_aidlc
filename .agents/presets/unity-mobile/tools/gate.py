@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -156,6 +157,73 @@ def builtin_package_dirs(editor: Path):
     ]
 
 
+UWT_SCRIPT = "skills/unity-worktree-cow/scripts/unity-worktree-cow.sh"
+UWT_TIMEOUT_S = 600
+
+
+def find_uwt(repo_root: Path):
+    """Command for Unity's unity-worktree-cow (uwt), or None.
+
+    UWT may name the script (or "off" to skip it). Otherwise the skill folder
+    in this worktree or the main checkout, then `uwt` on PATH.
+    """
+    env = os.environ.get("UWT", "").strip()
+    if env.lower() in ("off", "0", "false", "no"):
+        return None
+    if env:
+        return ["bash", env] if env.endswith(".sh") else [env]
+    roots = [repo_root]
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo_root, capture_output=True, text=True)
+    if common.returncode == 0 and common.stdout.strip():
+        main_root = Path(common.stdout.strip()).parent
+        if main_root != repo_root:
+            roots.append(main_root)
+    for root in roots:
+        for folder in (".agents", ".claude", ".github"):
+            script = root / folder / UWT_SCRIPT
+            if script.is_file():
+                return ["bash", str(script)]
+    found = shutil.which("uwt")
+    return [found] if found else None
+
+
+def library_missing(project: Path) -> bool:
+    lib = project / "Library"
+    return not lib.is_dir() or not any(lib.iterdir())
+
+
+def hydrate_library(repo_root: Path, project: Path, work: Path) -> None:
+    """Give an empty Library/ a copy-on-write clone of the uwt golden.
+
+    Best effort: any problem leaves the gate to a normal (slow) import.
+    """
+    if not library_missing(project):
+        return
+    cmd = find_uwt(repo_root)
+    if not cmd:
+        print("NOTE: Library/ is empty and uwt is not installed; Unity will import the whole project (see the preset README).")
+        return
+    log = work / "uwt-hydrate.log"
+    try:
+        res = subprocess.run([*cmd, "hydrate", str(repo_root), "--json"], cwd=repo_root, capture_output=True, text=True, timeout=UWT_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.write_text(str(e))
+        print(f"NOTE: uwt hydrate did not run ({e.__class__.__name__}); Unity will import the whole project.")
+        return
+    log.write_text(f"$ {' '.join(cmd)} hydrate {repo_root} --json\nexit {res.returncode}\n--- stdout\n{res.stdout}\n--- stderr\n{res.stderr}")
+    try:
+        record = json.loads(res.stdout.strip().splitlines()[-1]) if res.stdout.strip() else {}
+    except json.JSONDecodeError:
+        record = {}
+    if res.returncode == 0 and record.get("status") == "ok":
+        value = record.get("value") or {}
+        extra = f", foreign build state: {value['foreign_build_state']}" if value.get("foreign_build_state") else ""
+        print(f"NOTE: uwt hydrate gave Library/ a clone of the golden ({value.get('action', 'done')}{extra}).")
+        return
+    reason = record.get("reason") or f"exit {res.returncode}"
+    print(f"NOTE: uwt hydrate failed ({reason}); Unity will import the whole project. Log: {log}")
+
+
 def run_gate(repo_root, project, project_rel, text, base, work, timeout):
     spec = parse_spec(text)
     errs = validate_spec(spec)
@@ -189,6 +257,7 @@ def run_gate(repo_root, project, project_rel, text, base, work, timeout):
     for s, f in changes:
         if s != "D" and f.endswith(".cs") and f.startswith(prefix):
             added_by_file[f[len(prefix):]] = {n for n, _ in uc.added_lines(repo_root, base, f)}
+    hydrate_library(repo_root, project, work)
     before = settings_snapshot(project)
     try:
         findings += unity_steps(editor, project, project_rel, repo_root, work, timeout, spec, changes, added_by_file)

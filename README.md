@@ -18,6 +18,7 @@ The repository is a template: copy it into a project, then let the Lead fill in 
 - [Configuration](#configuration)
 - [Known limits](#known-limits)
 - [Security notes](#security-notes)
+- [License](#license)
 
 ## How it works
 
@@ -268,7 +269,7 @@ Media and presets:
 
 - **`media_gen.py` has not run against a live BytePlus account.** The image, video, audio and TTS request formats follow BytePlus ModelArk's documentation but are unverified.
 - **Playable preset:** the runtime checks need Playwright's Chromium and WebKit on the machine that runs the gate. Each network's own test tool (Mintegral's especially) and real devices stay manual.
-- **Unity mobile preset:** the gate has run only against a fake Unity executable; `gate.py --selftest` on the Mac is its first real run. Unity 7 is still a pre-release, the gate runs on the Mac only (no CI), each new worktree re-imports `Library/`, and the gate stops while an Editor has the same worktree open.
+- **Unity mobile preset:** the gate has run only against a fake Unity executable; `gate.py --selftest` on the Mac is its first real run. Unity 7 is still a pre-release, the gate runs on the Mac only (no CI), each new worktree re-imports `Library/` unless uwt is set up (see the preset README), even then the first open compiles every script, and the gate stops while an Editor has the same worktree open.
 
 ## Security notes
 
@@ -276,3 +277,7 @@ Media and presets:
 - Workers cannot change the gate, the routing, the docs or CI: changes under `.agents/`, `.orca/`, `docs/` and `.github/` fail the gate.
 - Branch protection on `main` is what finally keeps unreviewed code out; set it up on GitHub.
 - `media_gen.py` sends `BYTEPLUS_API_KEY` only over https to an allowlisted host. The default base URL is `https://ark.ap-southeast.bytepluses.com/api/v3` (BytePlus ModelArk). Override it with `BYTEPLUS_BASE_URL`; a host outside the allowlist is refused unless you add it to `BYTEPLUS_ALLOWED_HOSTS`.
+
+## License
+
+[MIT](LICENSE). Presets use npm packages (`esbuild`, `acorn`, `playwright`) and, optionally, Unity's `unity-worktree-cow`; none of them is copied into this repository, and each keeps its own license.
