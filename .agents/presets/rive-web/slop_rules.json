@@ -1,0 +1,32 @@
+{
+  "description": "Extra check_slop.py rules for tickets with PRESET: rive-web. See docs/presets/rive-web/STANDARD.md.",
+  "protected_config": [
+    "public/rive/",
+    "app/package.json",
+    "app/package-lock.json"
+  ],
+  "banned": [
+    {
+      "pattern": "unpkg\\.com|cdn\\.jsdelivr\\.net|cdn\\.rive\\.app",
+      "message": "R6: the app serves the Rive runtime and its files itself; no CDN",
+      "paths": [
+        "app/"
+      ]
+    },
+    {
+      "pattern": "\\brive\\s+(login|push|pull)\\b|--publish\\b|--rev\\b",
+      "message": "R1/R11: publishing and account commands are your step, not a ticket's",
+      "paths": [
+        "app/",
+        "rive/"
+      ]
+    },
+    {
+      "pattern": "@rive-app/webgl(?!2)\\b",
+      "message": "R5: @rive-app/webgl is deprecated; use @rive-app/webgl2",
+      "paths": [
+        "app/"
+      ]
+    }
+  ]
+}

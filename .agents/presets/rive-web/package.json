@@ -1,0 +1,16 @@
+{
+  "name": "aidlc-preset-rive-web",
+  "private": true,
+  "type": "module",
+  "description": "Express AI-DLC preset for agent-built Rive web apps: build and gate",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "gate": "node tools/gate.mjs",
+    "test": "node test/run.mjs"
+  },
+  "devDependencies": {
+    "acorn": "8.19.2",
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1"
+  }
+}
