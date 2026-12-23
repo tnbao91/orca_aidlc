@@ -3,6 +3,9 @@ name: Express AI-DLC CI Gate
 on:
   pull_request:
     branches: [main, master]
+  # A run on main fills the caches that pull requests restore from their base branch.
+  push:
+    branches: [main, master]
 
 jobs:
   # Decides which preset jobs this change needs. Skipped jobs still report
@@ -12,6 +15,7 @@ jobs:
     outputs:
       playable: ${{ steps.filter.outputs.playable }}
       unity: ${{ steps.filter.outputs.unity }}
+      rive: ${{ steps.filter.outputs.rive }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -173,3 +177,88 @@ jobs:
             git config --global user.name ci
             python3 .agents/presets/unity-mobile/test/test_gate.py
           fi
+
+  rive-web-preset:
+    needs: changes
+    if: needs.changes.outputs.rive == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .agents/presets/rive-web
+    env:
+      # Pinned Rive CLI build and its checksum, from Rive's Homebrew cask (rive-app/homebrew-tap).
+      RIVE_CLI_VERSION: 1.16.0
+      RIVE_CLI_SHA256: 5a8746d5aadbeebfca98d5bf78bd49e4ebfce8aea5b766171af5e2c9c33f5169
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            .agents/presets/rive-web/package-lock.json
+            .agents/presets/rive-web/sample/app/package-lock.json
+
+      - name: Install the preset
+        run: |
+          npm ci
+          echo "PLAYWRIGHT_VERSION=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_ENV"
+
+      - name: Gate tests with a fake Rive CLI
+        run: npm test
+
+      - name: Install the Rive CLI
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/rive.tar.gz" "https://releases.rive.app/cli/v${RIVE_CLI_VERSION}/rive-linux-x64.tar.gz"
+          echo "${RIVE_CLI_SHA256}  $RUNNER_TEMP/rive.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rive-cli"
+          tar -xzf "$RUNNER_TEMP/rive.tar.gz" -C "$RUNNER_TEMP/rive-cli"
+          bin=$(find "$RUNNER_TEMP/rive-cli" -type f -name rive | head -1)
+          chmod +x "$bin"
+          dirname "$bin" >> "$GITHUB_PATH"
+
+      - name: Install EGL and Mesa for the Rive CLI's headless rendering
+        run: sudo apt-get install -y --no-install-recommends libegl1 libgles2 libgl1-mesa-dri
+
+      - name: Turn off the Rive CLI's usage analytics
+        run: rive analytics off
+
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Cache Chromium's system packages
+        id: debs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/playwright-debs-chromium
+          key: playwright-debs-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install Chromium and its system packages
+        run: |
+          echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99keep-downloaded-packages > /dev/null
+          if ls ~/.cache/playwright-debs-chromium/*.deb > /dev/null 2>&1; then
+            sudo cp ~/.cache/playwright-debs-chromium/*.deb /var/cache/apt/archives/
+          fi
+          npx playwright install --with-deps chromium
+          if [ "${{ steps.debs.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p ~/.cache/playwright-debs-chromium
+            cp /var/cache/apt/archives/*.deb ~/.cache/playwright-debs-chromium/ 2>/dev/null || true
+          fi
+
+      - name: Gate on the sample with the real Rive CLI and Chromium
+        env:
+          EVIDENCE: ${{ runner.temp }}/rive-evidence
+        run: bash test/sample-e2e.sh
+
+      - name: Upload gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rive-web-gate-evidence
+          path: ${{ runner.temp }}/rive-evidence
+          if-no-files-found: ignore

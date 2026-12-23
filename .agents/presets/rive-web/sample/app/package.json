@@ -1,0 +1,8 @@
+{
+  "name": "rive-web-sample-app",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@rive-app/canvas-lite": "2.61.0"
+  }
+}
