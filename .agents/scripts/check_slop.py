@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from aidlc_state import handoff_tamper, has_worker_output, load_state, parse_spec_tag
+from aidlc_state import StateTamper, handoff_tamper, has_worker_output, load_state, parse_spec_tag
 from code_scan import structural_hits
 
 BANNED_PATTERNS = [
@@ -207,9 +207,13 @@ def main():
     os.chdir(toplevel.stdout.strip())
 
     live_text = handoff_path.read_text("utf-8") if handoff_path.exists() else ""
-    state = load_state(handoff_path)
     fatal: list[str] = []
     tamper: list[str] = []
+    try:
+        state = load_state(handoff_path)
+    except StateTamper as err:
+        print(f"HARD GATE FAILED:\n  - [STATE TAMPER] {err}", file=sys.stderr)
+        sys.exit(1)
     if state:
         spec_text = state["spec"]
         tamper = handoff_tamper(live_text, spec_text, state.get("tags"))

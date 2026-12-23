@@ -111,7 +111,8 @@ Runtime files, all outside version control:
 
 - `.agents/handoff_<session>_<ticket>.md`: the spec plus worker reports (gitignored).
 - `.agents/evidence_<session>_<ticket>/`: screenshots and video (gitignored).
-- `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `history`.
+- `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `history`, with its HMAC-SHA256 signature in `<session>_<ticket>.json.sig`.
+- `~/.config/aidlc/state.key` (or the file named by `AIDLC_STATE_KEY_FILE`): the signing key, created by dispatch on its first run with mode `600` in a `700` folder. It lives outside every repository and worktree; see [Known limits](#known-limits) for what it does and does not stop.
 - `$(git rev-parse --git-dir)/aidlc-dispatch.lock`: held while a dispatch runs in this worktree; a stale lock (dead process or too old) is removed automatically.
 - `$(git rev-parse --git-common-dir)/aidlc-state/usage.json`: per-provider dispatch count, last use and quota cooldown, shared by all tickets and worktrees (guarded by `usage.lock`).
 
@@ -194,12 +195,13 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 | --- | --- | --- | --- |
 | 0 | implement | Worker reported and the gate passed | Run the audit |
 | 0 | audit | `AUDIT PASSED` | Mark `DONE` or `PENDING_USER_REVIEW` |
-| 1 | both | Dispatch or worker error, timeout, missing report, state file changed during the run, unsupported explicit effort, uncommitted changes before a new ticket, no `VERIFY_CMD`, another dispatch running in this worktree | Report to you; do not audit |
+| 1 | both | Dispatch or worker error, timeout, missing report, unsupported explicit effort, uncommitted changes before a new ticket, no `VERIFY_CMD`, another dispatch running in this worktree | Report to you; do not audit |
 | 2 | both | Every attempt hit quota or rate limits | Tell you which providers; do not retry right away |
 | 3 | implement | Gate or `VERIFY_CMD` failed when dispatch ran it (`## GATE FEEDBACK` / `## VERIFY FEEDBACK` appended, failure counted) | Re-run implement (it escalates) |
 | 4 | audit | The auditor changed files in the worktree | Report to you; distrust the verdict |
 | 5 | audit | `AUDIT FAILED` (failure counted) | Re-run implement, then audit |
 | 6 | both | `BLOCKED` after 3 failures | Mark `BLOCKED` in `docs/BOARD.json`, ask you, then `--reset` |
+| 7 | both | `[STATE TAMPER]`: the ticket's state file changed while a worker ran, does not match its signature, has no signature, or the signing key is missing | Stop and ask you; do not retry, `--reset` or `--cleanup` |
 
 ## The hard gate
 
@@ -252,7 +254,7 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 
 Core workflow:
 
-- **The state file can still be edited by a worker.** Workers have a shell in the same worktree, so a worker could edit `.git/aidlc-state/`. Dispatch notices only if the file changes while it is watching that worker.
+- **The state file is signed, not hidden.** Dispatch signs each ticket's state file with a key kept outside the repository, and dispatch, `check_slop.py` and the preset gates refuse a file whose signature does not match (exit `7` from dispatch, `[STATE TAMPER]` from the gates). That catches a worker that edits the state directly, deletes the signature, copies another ticket's state over this one, or leaves a background process that edits it after its run. It does not stop a worker that deliberately reads `~/.config/aidlc/state.key` and re-signs the file, because workers run as your OS user and can read your files; nor a worker that saves an older signed copy of the same ticket's state and puts it back later. Only running workers as a separate OS user closes that, and Orca starts workers as you today. The usage ledger `usage.json` is not signed, so a worker could still skew provider rotation.
 - **The dispatch id key is unverified.** Dispatch reads it as `dispatchId`/`dispatch_id` from `worker-start --json`, which has not been confirmed on a real run yet. Without it, dispatch still works by waiting for the handoff section, but it cannot detect `worker_done` or stop a timed-out worker.
 - **Usage covers only what Orca reports.** Codex shows no usage until it is signed in through Orca, and DeepSeek never does, so those rotate by dispatch count. Orca's figures can lag a few minutes, and the `orca account list --json` shape is not documented; dispatch reads it defensively and falls back when a field is missing.
 - **A stop mid-run is still a text match.** When a worker hits its limit during a run, dispatch notices it only when Orca's start error or the worker's output contains one of a few words ("quota", "rate limit", "usage limit", "429", "capacity"). A stop worded differently counts as an error (exit `1`), and a worker that ends without its report while its output merely mentions one of those words is treated as a quota stop.
