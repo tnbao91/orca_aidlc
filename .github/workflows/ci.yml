@@ -47,9 +47,10 @@ jobs:
         run: |
           git config --global user.email ci@example.com
           git config --global user.name ci
-          python3 .agents/scripts/test_check_slop.py
-          python3 .agents/scripts/test_quota.py
-          python3 .agents/scripts/test_state.py
+          for t in .agents/scripts/test_*.py; do
+            echo "== $t"
+            python3 "$t" || exit 1
+          done
 
       - name: Setup Node.js (if package.json exists)
         if: hashFiles('package.json') != ''
