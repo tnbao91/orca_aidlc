@@ -12,6 +12,7 @@ The repository is a template: copy it into a project, then let the Lead fill in 
 - [Repository layout](#repository-layout)
 - [Presets](#presets)
 - [Running a ticket](#running-a-ticket)
+- [Status board](#status-board)
 - [Routing](#routing)
 - [Exit codes](#exit-codes)
 - [The hard gate](#the-hard-gate)
@@ -95,6 +96,7 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 .agents/routing.json         Catalog by tier, provider switches and groups, quota cooldown, complexity map
 .agents/scripts/dispatch.py  Routing, worker start/wait, gate re-run, audit, escalation
 .agents/scripts/check_slop.py  Hard gate
+.agents/scripts/board.py       Status board: a local HTML page of where every ticket stands
 .agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
 .agents/scripts/orca_usage.py  Reads subscription usage from `orca account list --json`
 .agents/scripts/code_scan.py   Blanks comments and strings for the gate's split-line check
@@ -159,6 +161,28 @@ VERIFY_CMD: npm test
 ```
 
 To check the gate yourself: `python3 .agents/scripts/check_slop.py --handoff <handoff>`.
+
+## Status board
+
+`board.py` shows where every ticket stands without reading terminals:
+
+```bash
+python3 .agents/scripts/board.py --open        # write the page and open it in your browser
+python3 .agents/scripts/board.py --watch 10    # keep it fresh; the page reloads itself every 10 s
+python3 .agents/scripts/board.py --text        # same board in the terminal
+```
+
+It reads `docs/BOARD.json` in the worktree you run it from, every ticket state file under `$(git rev-parse --git-common-dir)/aidlc-state/` and the dispatch lock of every worktree, and writes one HTML file (default `$(git rev-parse --git-common-dir)/aidlc-board.html`, so never committed) with no scripts and no network requests. It only reads; it never changes a ticket.
+
+| Column | When |
+| --- | --- |
+| Running | A live dispatch holds the lock for the ticket (role, how long, which worktree) |
+| Needs you | `BLOCKED` (board or state), `PENDING_USER_REVIEW`, or a state file that could not be read or checked |
+| Waiting on the Lead | Dispatch state exists but nothing runs: re-run after a failure, close after `AUDIT PASSED`, or a stale lock |
+| Pending | In `BOARD.json` with no state yet: ready, or waiting on the tickets in `depends_on` |
+| Done | `DONE` in `BOARD.json` |
+
+Tickets that only exist as state files (another Lead's batch branch) still show, under their own id. `--json` prints the same data for other tools.
 
 ## Routing
 
