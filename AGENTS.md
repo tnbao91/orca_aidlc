@@ -25,7 +25,7 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
    - `VISUAL_REVIEW: REQUIRED` for any UI, canvas or E2E user-flow ticket
    - `MAX_NET_LINES: ~<number>`
    - Only if the user asked for it on this ticket: `IMPLEMENT_AGENT`, `IMPLEMENT_EFFORT`, `AUDIT_AGENT`, `AUDIT_EFFORT`
-   - `PRESET: <name>` for work with its own standard (`playable`, `unity-mobile`, `rive-web`): start from a template in `.agents/presets/<name>/templates/` and follow that preset's `README.md`, which adds tags and sets `VERIFY_CMD` to the preset gate.
+   - `PRESET: <name>` for work with its own standard (`playable`, `unity-mobile`): start from a template in `.agents/presets/<name>/templates/` and follow that preset's `README.md`, which adds tags and sets `VERIFY_CMD` to the preset gate.
    - **Allowed Files:** exact paths, including tests and `public/assets/*`
    - **Existing Helpers to Reuse**
    - **Implementation Steps**
