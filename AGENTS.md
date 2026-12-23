@@ -39,7 +39,7 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
    - One dispatch per worktree at a time; use a separate Orca worktree for each concurrent Lead.
    - Dispatch re-runs `check_slop.py` and the frozen `VERIFY_CMD` lines after the worker finishes. Don't consume `worker_done` mail for a Dispatch while `dispatch.py` is waiting on it.
 
-4. **Audit:** `python3 .agents/scripts/dispatch.py --role audit --handoff <handoff>`. Dispatch picks a different provider from the implementer and runs the auditor in this worktree.
+4. **Audit:** `python3 .agents/scripts/dispatch.py --role audit --handoff <handoff>`. Dispatch picks a different provider from the implementer (a different model in the same provider if no other is usable, never the implementer's own model) and runs the auditor in this worktree.
 
 5. **Act on the exit code** (worker and verify timeouts are in `.agents/routing.json`):
 

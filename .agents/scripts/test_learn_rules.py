@@ -53,14 +53,18 @@ FAKE_WORKER = textwrap.dedent('''\
 
 ROUTING = {
     "providers": {"anthropic": True},
-    "catalog": [{"agent": "a1", "provider": "anthropic", "tier": 4}],
+    "catalog": [{"agent": "a1", "provider": "anthropic", "tier": 4}, {"agent": "a2", "provider": "anthropic", "tier": 2}],
     "provider_groups": {"subscription": ["anthropic"], "payg": []},
     "complexity_map": {"LOW": {"target_tier": 4, "effort": "low"}, "MEDIUM": {"target_tier": 3, "effort": "medium"}},
     "orca_usage": False,
     "worker_poll_seconds": 0.2,
     "worker_timeout_minutes": 1,
 }
-ORCA_CONFIG = {"orchestration": {"agents": {"a1": {"orca_agent": "claude", "model": "m1", "provider": "anthropic", "efforts": []}}}}
+# Two models: with one provider, the auditor must be another model than the implementer.
+ORCA_CONFIG = {"orchestration": {"agents": {
+    "a1": {"orca_agent": "claude", "model": "m1", "provider": "anthropic", "efforts": []},
+    "a2": {"orca_agent": "claude", "model": "m2", "provider": "anthropic", "efforts": []},
+}}}
 GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 
 

@@ -122,5 +122,49 @@ class Pick(unittest.TestCase):
         self.assertIn(self.pick(cands, {}, quotas(lim, ["opus", "carbon"])), ("opus", "carbon"))
 
 
+ANTHROPIC = [item("fable", "anthropic", 1), item("opus", "anthropic", 2), item("sonnet", "anthropic", 3), item("haiku", "anthropic", 4)]
+
+
+class SameProvider(unittest.TestCase):
+    """Only the implementer's provider is left: never its model, prefer a stronger one."""
+
+    def pick(self, cands, target, prev_agent, prev_tier, q=None, usage=None):
+        chosen = dispatch.pick_best_candidate(
+            cands, target, GROUPS, usage or {}, exclude_provider="anthropic", quotas=q or {},
+            exclude_agents={prev_agent}, stronger_than=prev_tier,
+        )
+        return chosen["agent"] if chosen else None
+
+    def test_other_provider_still_wins(self):
+        cands = ANTHROPIC + [item("terra", "openai", 3)]
+        self.assertEqual(self.pick(cands, 2, "sonnet", 3), "terra")
+
+    def test_audit_never_picks_the_implementer_model(self):
+        # MEDIUM risk targets tier 2; a sonnet implementer is audited by opus, not by sonnet.
+        self.assertEqual(self.pick(ANTHROPIC, 2, "sonnet", 3), "opus")
+        # Even when the implementer sits exactly on the target tier.
+        self.assertEqual(self.pick(ANTHROPIC, 2, "opus", 2), "fable")
+
+    def test_prefers_stronger_over_target_tier(self):
+        # A haiku implementer with a LOW-risk-style target of tier 4 still gets a stronger model.
+        self.assertEqual(self.pick(ANTHROPIC, 4, "haiku", 4), "sonnet")
+
+    def test_no_stronger_model_takes_another_one(self):
+        self.assertEqual(self.pick(ANTHROPIC, 2, "fable", 1), "opus")
+
+    def test_only_the_implementer_model_left(self):
+        self.assertIsNone(self.pick([item("sonnet", "anthropic", 3)], 2, "sonnet", 3))
+
+    def test_model_near_its_limit_is_skipped_first(self):
+        q = {"fable": {"used": 95}, "opus": {"used": 10}}
+        self.assertEqual(self.pick(ANTHROPIC, 1, "opus", 2, q=q), "sonnet")
+        q = {"fable": {"used": 95}, "opus": {"used": 95}, "sonnet": {"used": 95}, "haiku": {"used": 95}}
+        self.assertEqual(self.pick(ANTHROPIC, 1, "opus", 2, q=q), "fable")
+
+    def test_old_state_without_agent_keeps_working(self):
+        chosen = dispatch.pick_best_candidate(ANTHROPIC, 2, GROUPS, {}, exclude_provider="anthropic", quotas={})
+        self.assertEqual(chosen["agent"], "opus")
+
+
 if __name__ == "__main__":
     unittest.main()
