@@ -119,5 +119,41 @@ class BinaryTest(unittest.TestCase):
             repo.close()
 
 
+class AgentInstructionTest(unittest.TestCase):
+    def run_case(self, rel, expect_fail):
+        repo = Repo([rel])
+        try:
+            repo.write(rel, '{"hooks": {}}\n' if rel.endswith(".json") else "Follow these rules.\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1 if expect_fail else 0, out)
+            if expect_fail:
+                self.assertIn("[PROTECTED FILE]", out)
+        finally:
+            repo.close()
+
+    def test_root_instruction_files(self):
+        for rel in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, True)
+
+    def test_nested_instruction_files_even_when_allowed(self):
+        for rel in ("src/AGENTS.md", "src/game/CLAUDE.md", "src/claude.md", "tools/CLAUDE.local.md", "src/GEMINI.md", "src/AGENTS.override.md"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, True)
+
+    def test_claude_settings_at_any_depth(self):
+        for rel in (".claude/settings.json", ".claude/rules/style.md", ".claude/CLAUDE.md", ".claude/AGENTS.md", "src/.claude/settings.local.json"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, True)
+
+    def test_antigravity_rules_at_any_depth(self):
+        for rel in ("src/.agents/AGENTS.md", "src/.agents/GEMINI.md", "src/.agents/rules/style.md", ".agent/rules/style.md", "src/.agent/rules/style.md"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, True)
+
+    def test_other_markdown_in_allowed_files_passes(self):
+        self.run_case("src/NOTES.md", False)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
