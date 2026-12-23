@@ -209,7 +209,7 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 `check_slop.py` diffs the worktree against the frozen `BASE_SHA`, covering both committed and uncommitted changes plus untracked files. It ignores the ticket's own handoff and evidence. It fails when it finds any of these:
 
 - **Setup problems:** no handoff, no Allowed Files, a bad `MAX_NET_LINES`, no base, or a base that `HEAD` does not descend from. With `--require-state` (used by dispatch), it also fails when there is no frozen spec.
-- **Protected files:** anything under `.agents/`, `.orca/`, `docs/` or `.github/`, or `AGENTS.md`, `CLAUDE.md` or `.gitignore`. Tooling config (`tsconfig*`, eslint, prettier, `pyproject.toml`, `package.json`, jest/vitest/playwright config, and others) is allowed only if listed in Allowed Files.
+- **Protected files:** anything under `.agents/`, `.orca/`, `docs/` or `.github/`, and `.gitignore`. At any depth, also every file that Claude Code, Codex or Antigravity load as instructions (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) and anything in a `.claude/`, `.agents/` or `.agent/` folder, even when listed in Allowed Files. Tooling config (`tsconfig*`, eslint, prettier, `pyproject.toml`, `package.json`, jest/vitest/playwright config, and others) is allowed only if listed in Allowed Files.
 - **Scope:** a file outside Allowed Files. A markdown file outside Allowed Files is reported as unsolicited markdown.
 - **Banned code in added lines:** `any` and type suppressions, TODO/FIXME/XXX, `NotImplementedError` stubs, empty `catch {}`, `except: pass`, skipped tests.
 - **Security in added lines:** hardcoded keys (`sk-…`, `AKIA…`, private keys), `eval`/`exec`, `dangerouslySetInnerHTML`, `shell=True`.
