@@ -27,6 +27,7 @@ from aidlc_state import (
     state_path,
     utc_now,
 )
+import findings
 from orca_usage import describe, quota_for, read_rate_limits
 
 ROUTING_FILE = Path(".agents/routing.json")
@@ -158,9 +159,11 @@ def append_to_handoff(handoff_path: Path, text: str) -> None:
     with handoff_path.open("a", encoding="utf-8") as fh:
         fh.write(text)
 
+def latest_verdict_body(handoff_path: Path) -> str:
+    return handoff_path.read_text("utf-8").rsplit("## AUDIT VERDICT", 1)[-1]
+
 def latest_verdict(handoff_path: Path) -> str:
-    text = handoff_path.read_text("utf-8")
-    body = text.rsplit("## AUDIT VERDICT", 1)[-1]
+    body = latest_verdict_body(handoff_path)
     first = next((ln.strip() for ln in body.splitlines()[1:] if ln.strip()), "")
     if "AUDIT PASSED" in first.upper():
         return "passed"
@@ -168,8 +171,22 @@ def latest_verdict(handoff_path: Path) -> str:
         return "failed"
     return ""
 
-def record_failure(handoff_path: Path, state: dict, reason: str, ok_code: int) -> None:
+def record_findings(state: dict, reason: str, items: list[tuple[str, str]]) -> None:
+    try:
+        repeated = findings.record(state["ticket"], reason, state.get("failures", 0), items)
+    except OSError as err:
+        print(f"[Dispatch] WARNING: could not write the findings ledger: {err}", file=sys.stderr)
+        return
+    for kind, tickets in repeated:
+        print(
+            f"[Learn] '{kind}' has now failed in {tickets} tickets. After this ticket, run "
+            "`python3 .agents/scripts/learn_rules.py` and propose a rule to the user.",
+            file=sys.stderr,
+        )
+
+def record_failure(handoff_path: Path, state: dict, reason: str, ok_code: int, items: list[tuple[str, str]] | None = None) -> None:
     state["failures"] = state.get("failures", 0) + 1
+    record_findings(state, reason, items or [])
     state["history"].append({"event": "failure", "reason": reason, "failures": state["failures"], "at": now_iso()})
     if state["failures"] >= MAX_FAILURES:
         state["status"] = "BLOCKED"
@@ -369,7 +386,9 @@ def run_with_fallback(
                 f"and inspect `git diff {base_sha}` plus untracked files ONLY for Allowed Files. "
                 "Do NOT edit, create, stage or commit any file other than appending to the handoff, and do not write `KEY: value` tag lines. "
                 "Verify unit/regression test coverage, security hygiene, and visual screenshots/videos if present. "
-                f"Append {heading} whose first line is AUDIT PASSED or AUDIT FAILED (with numbered fixes) to {handoff_path}."
+                f"Append {heading} whose first line is AUDIT PASSED or AUDIT FAILED (with numbered fixes) to {handoff_path}. "
+                "Start each numbered fix with a short kebab-case kind in brackets, for example `1. [missing-test] ...` "
+                "or `2. [magic-number] ...`, using the same kind for the same kind of problem."
             )
 
         before = count_section(handoff_path, heading)
@@ -440,12 +459,12 @@ def run_with_fallback(
             if not passed:
                 print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
                 append_to_handoff(handoff_path, f"\n## GATE FEEDBACK (failed attempt {failures + 1})\n```\n{gate_err.strip()}\n```\n")
-                record_failure(handoff_path, state, "gate", 3)
+                record_failure(handoff_path, state, "gate", 3, findings.gate_findings(gate_err))
             verified, verify_err = run_verification(spec, verify_timeout_s)
             if not verified:
                 print("[Dispatch] The gate passed but the Verification Command FAILED when run by dispatch.", file=sys.stderr)
                 append_to_handoff(handoff_path, f"\n## VERIFY FEEDBACK (failed attempt {failures + 1})\n```\n{verify_err.strip()}\n```\n")
-                record_failure(handoff_path, state, "verify", 3)
+                record_failure(handoff_path, state, "verify", 3, findings.verify_findings(verify_err))
             return
 
         if worktree_fingerprint() != snapshot:
@@ -458,7 +477,7 @@ def run_with_fallback(
             print("[Dispatch] AUDIT PASSED.")
             return
         if verdict == "failed":
-            record_failure(handoff_path, state, "audit", 5)
+            record_failure(handoff_path, state, "audit", 5, findings.audit_findings(latest_verdict_body(handoff_path)))
         print("ERROR: The auditor's ## AUDIT VERDICT does not start with AUDIT PASSED or AUDIT FAILED.", file=sys.stderr)
         sys.exit(1)
 
