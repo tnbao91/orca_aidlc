@@ -151,8 +151,16 @@ class AgentInstructionTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.run_case(rel, True)
 
+    def test_pi_files_at_any_depth(self):
+        for rel in ("SYSTEM.md", "APPEND_SYSTEM.md", "src/system.md", "src/game/APPEND_SYSTEM.md", "AGENTS.MD",
+                    ".pi/SYSTEM.md", ".pi/settings.json", ".pi/extensions/tool.ts", "src/.pi/skills/x/SKILL.md"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, True)
+
     def test_other_markdown_in_allowed_files_passes(self):
-        self.run_case("src/NOTES.md", False)
+        for rel in ("src/NOTES.md", "src/system_design.md", "src/pi/notes.md"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, False)
 
 
 if __name__ == "__main__":
