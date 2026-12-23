@@ -33,31 +33,34 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
 
    Commit everything else (the previous ticket, `docs/BOARD.json`, doc updates) before a ticket's first dispatch; dispatch refuses a dirty worktree because `BASE_SHA` is `HEAD`.
 
-3. **Implement:** `python3 .agents/scripts/dispatch.py --role implement --handoff <handoff>`
+3. **Spec review:** `python3 .agents/scripts/dispatch.py --role review --handoff <handoff>`. Dispatch first checks the spec itself (Allowed Files, protected paths, `VERIFY_CMD` that exists and is not a no-op), then a model from another provider than the planned implementer writes `.agents/review_<session_id>_<ticket_id>.md`. On `SPEC NEEDS WORK` fix the handoff and review again; the implement run refuses any version of the handoff that has not passed review (`spec_review` in `.agents/routing.json` sets from which `COMPLEXITY` this is required). Pass `--skip-review` only when the user says so.
+
+4. **Implement:** `python3 .agents/scripts/dispatch.py --role implement --handoff <handoff>`
    - Pass `--agent` / `--effort` only if the user asked for a model for this run. `--agent` must name an agent in `.orca/config.json`; an explicit effort its model doesn't list exits `1`.
-   - The first implement run freezes the spec and `BASE_SHA`. Workers may only append to the handoff; a changed spec or an appended `KEY: value` line fails the gate as `[HANDOFF TAMPER]`. To change the spec yourself, edit the handoff and pass `--refresh-spec`.
+   - The first implement run freezes the spec and `BASE_SHA`. Workers may only append to the handoff; a changed spec or an appended `KEY: value` line fails the gate as `[HANDOFF TAMPER]`. To change the spec yourself, edit the handoff, run the spec review again, then pass `--refresh-spec`.
    - One dispatch per worktree at a time; use a separate Orca worktree for each concurrent Lead.
    - Dispatch re-runs `check_slop.py` and the frozen `VERIFY_CMD` lines after the worker finishes. Don't consume `worker_done` mail for a Dispatch while `dispatch.py` is waiting on it.
 
-4. **Audit:** `python3 .agents/scripts/dispatch.py --role audit --handoff <handoff>`. Dispatch picks a different provider from the implementer (a different model in the same provider if no other is usable, never the implementer's own model) and runs the auditor in this worktree.
+5. **Audit:** `python3 .agents/scripts/dispatch.py --role audit --handoff <handoff>`. Dispatch picks a different provider from the implementer (a different model in the same provider if no other is usable, never the implementer's own model) and runs the auditor in this worktree.
 
-5. **Act on the exit code** (worker and verify timeouts are in `.agents/routing.json`):
+6. **Act on the exit code** (worker and verify timeouts are in `.agents/routing.json`):
 
    | Exit | Role | Meaning | Next step |
    |---|---|---|---|
    | `0` | implement | gate and `VERIFY_CMD` passed | audit |
    | `0` | audit | AUDIT PASSED | close the ticket |
-   | `1` | both | dispatch or worker error, or no usable verdict | report the error; never treat it as a pass |
-   | `2` | both | every attempt hit quota or rate limits | tell the user which providers; don't retry right away |
+   | `1` | all | dispatch or worker error, or no usable verdict | report the error; never treat it as a pass |
+   | `2` | all | every attempt hit quota or rate limits | tell the user which providers; don't retry right away |
    | `3` | implement | gate or `VERIFY_CMD` failed; feedback appended to the handoff | re-run implement (one tier up, another provider) |
-   | `4` | audit | the auditor changed files | report it; don't trust the verdict |
+   | `4` | review, audit | the reviewer or auditor changed files | report it; don't trust the verdict |
    | `5` | audit | AUDIT FAILED | re-run implement (one tier up), then audit again |
    | `6` | both | BLOCKED after 3 failed attempts | mark `"BLOCKED"` in `docs/BOARD.json` and ask the user; pass `--reset` once they decide |
-   | `7` | both | `[STATE TAMPER]`: the ticket's state file changed while a worker ran, or is not this ticket's | stop and ask the user; don't retry, `--reset` or `--cleanup` |
+   | `7` | all | `[STATE TAMPER]`: the ticket's state file changed while a worker ran, or is not this ticket's | stop and ask the user; don't retry, `--reset` or `--cleanup` |
+   | `8` | review, implement | spec not ready: `SPEC NEEDS WORK`, or this version of the handoff was not reviewed | fix the handoff from the review file, then review again |
 
-6. **Close the ticket** after AUDIT PASSED:
+7. **Close the ticket** after AUDIT PASSED:
    - `VISUAL_REVIEW: REQUIRED`: set `"PENDING_USER_REVIEW"`, show the user the files in the evidence folder, and wait for their approval before the next step.
-   - Set `"DONE"` in `docs/BOARD.json`, run `dispatch.py --cleanup --handoff <handoff>`, delete the handoff and evidence, commit the ticket with `docs/BOARD.json` (Conventional Commits), and give a short summary.
+   - Set `"DONE"` in `docs/BOARD.json`, run `dispatch.py --cleanup --handoff <handoff>`, delete the handoff, evidence and review file, commit the ticket with `docs/BOARD.json` (Conventional Commits), and give a short summary.
 
 When the user asks where things stand, run `python3 .agents/scripts/board.py --text` (or `--open` for the page) instead of reading state files by hand.
 

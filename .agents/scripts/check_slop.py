@@ -253,7 +253,8 @@ def main():
     except ValueError:
         rel_handoff = str(handoff_path)
     own_evidence = str(Path(rel_handoff).parent / Path(rel_handoff).stem.replace("handoff_", "evidence_"))
-    changed_files = get_changed_files(base, (rel_handoff, own_evidence))
+    own_review = str(Path(rel_handoff).parent / (Path(rel_handoff).stem.replace("handoff_", "review_", 1) + ".md"))
+    changed_files = get_changed_files(base, (rel_handoff, own_evidence, own_review))
     errors: list[str] = list(tamper)
     total_added_lines = 0
 
