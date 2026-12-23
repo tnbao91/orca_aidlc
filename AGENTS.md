@@ -28,7 +28,7 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
    - `PRESET: <name>` for work with its own standard (`playable`, `unity-mobile`, `rive-web`): start from a template in `.agents/presets/<name>/templates/` and follow that preset's `README.md`, which adds tags and sets `VERIFY_CMD` to the preset gate.
    - **Allowed Files:** exact paths, including tests and `public/assets/*`
    - **Existing Helpers to Reuse**
-   - **Implementation Steps and Media Commands** (`.agents/scripts/media_gen.py image|video|audio|tts`; see `--help`)
+   - **Implementation Steps**
    - **Test Matrix** as one or more `VERIFY_CMD: <command>` lines: typecheck, lint, unit and regression tests, plus `node .agents/scripts/e2e_runner.mjs` when `VISUAL_REVIEW: REQUIRED`. Dispatch runs each line in order without a shell, so put pipelines or `&&` chains in a package script.
 
    Commit everything else (the previous ticket, `docs/BOARD.json`, doc updates) before a ticket's first dispatch; dispatch refuses a dirty worktree because `BASE_SHA` is `HEAD`.

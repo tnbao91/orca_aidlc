@@ -331,7 +331,7 @@ def run_with_fallback(
             task_prompt = (
                 f"Read {handoff_path} and docs/ARCHITECTURE.md. If the handoff has a ## GATE FEEDBACK section or a "
                 "## AUDIT VERDICT starting with AUDIT FAILED after the last ## IMPLEMENTATION REPORT, fix ONLY those items. "
-                "Otherwise execute all steps strictly within Allowed Files. Use .agents/scripts/media_gen.py if assets are needed. "
+                "Otherwise execute all steps strictly within Allowed Files. "
                 "If VISUAL_REVIEW: REQUIRED is set, run Playwright E2E via .agents/scripts/e2e_runner.mjs saving video and screenshots "
                 "to the ticket's evidence folder (even on failure). "
                 f"Run the Verification Command AND `python3 .agents/scripts/check_slop.py --handoff {handoff_path}` "

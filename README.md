@@ -66,10 +66,8 @@ The flow, step by step:
 | Agent CLIs known to Orca: `claude`, `codex`, `antigravity` (`agy`), `dsh` | The workers; check with `orca agent installed --json` |
 | Git | Diffs, `BASE_SHA`, the state directory |
 | Python 3.10+ | `dispatch.py`, `check_slop.py`, `aidlc_state.py` (standard library only) |
-| Python `requests` | `media_gen.py` only |
 | Node.js and `playwright` | `e2e_runner.mjs`, for `VISUAL_REVIEW: REQUIRED` tickets |
 | GitHub CLI `gh` | The Lead opens PRs with `gh pr create` |
-| `BYTEPLUS_API_KEY` (optional) | `media_gen.py` video, audio, TTS and image fallback (see Security notes for `BYTEPLUS_BASE_URL`) |
 
 ## Setup
 
@@ -98,7 +96,6 @@ docs/BOARD.json              Ticket backlog
 .agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
 .agents/scripts/orca_usage.py  Reads subscription usage from `orca account list --json`
 .agents/scripts/code_scan.py   Blanks comments and strings for the gate's split-line check
-.agents/scripts/media_gen.py   Image / video / audio / TTS generation
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
 .agents/presets/playable/    Playable ads preset: bridge, network adapters, build, packaging, gate
 docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
@@ -107,7 +104,7 @@ docs/presets/unity-mobile/STANDARD.md  The Unity mobile standard the preset enfo
 .agents/presets/rive-web/    Rive web preset: agent-built Rive scenes and the web app that plays them
 docs/presets/rive-web/STANDARD.md  The Rive web standard the preset enforces
 .github/workflows/ci.yml     PR checks
-public/assets/               Generated media
+public/assets/               Media assets, added by hand or by a ticket
 ```
 
 Runtime files, all outside version control:
@@ -268,9 +265,8 @@ The hard gate:
 - **The gate matches patterns, not meaning.** Comments and strings are blanked and lines joined before matching, so a banned call split across lines is caught, but a call built from strings at runtime (`window["ev" + "al"]`) is not. In JS a regex literal that holds a quote can confuse the scan of the rest of that file; the line-by-line scan still runs there. The auditor is the backstop.
 - **Tags written after the spec are ignored, and flagged only when they look like real tags.** Dispatch saves the spec's tags in the state file, and every reader (dispatch, `check_slop.py`, the preset gates) reads that frozen copy. A tag line a worker appends, in any case, fails the gate when its value is one the tag accepts (`build: android`), so report lines such as `Tests: 5 passed` stay allowed. Without a state file, `check_slop.py` and the preset gates refuse a handoff that already holds worker output.
 
-Media and presets:
+Presets:
 
-- **`media_gen.py` has not run against a live BytePlus account.** The image, video, audio and TTS request formats follow BytePlus ModelArk's documentation but are unverified.
 - **Playable preset:** the runtime checks need Playwright's Chromium and WebKit on the machine that runs the gate. Each network's own test tool (Mintegral's especially) and real devices stay manual.
 - **Unity mobile preset:** the gate has run only against a fake Unity executable; `gate.py --selftest` on the Mac is its first real run. Unity 7 is still a pre-release, the gate runs on the Mac only (no CI), each new worktree re-imports `Library/` unless uwt is set up (see the preset README), even then the first open compiles every script, and the gate stops while an Editor has the same worktree open.
 - **Rive web preset:** the shape of `rive inspect --json` and `rive --once` output is not documented, so the gate reads them defensively, and its first runs with the real CLI are in CI. A scene with Luau scripts plays nothing until you publish it, so the app's browser test can only cover scenes without scripts. Publishing needs your Rive login, and on the Free plan the published file carries Rive's splash or watermark.
@@ -280,7 +276,6 @@ Media and presets:
 - Keep secrets in `.env` or the environment; `.env` is gitignored, and the gate rejects common key patterns in added lines.
 - Workers cannot change the gate, the routing, the docs or CI: changes under `.agents/`, `.orca/`, `docs/` and `.github/` fail the gate.
 - Branch protection on `main` is what finally keeps unreviewed code out; set it up on GitHub.
-- `media_gen.py` sends `BYTEPLUS_API_KEY` only over https to an allowlisted host. The default base URL is `https://ark.ap-southeast.bytepluses.com/api/v3` (BytePlus ModelArk). Override it with `BYTEPLUS_BASE_URL`; a host outside the allowlist is refused unless you add it to `BYTEPLUS_ALLOWED_HOSTS`.
 
 ## License
 
