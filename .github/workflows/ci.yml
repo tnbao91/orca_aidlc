@@ -49,6 +49,7 @@ jobs:
           git config --global user.name ci
           python3 .agents/scripts/test_check_slop.py
           python3 .agents/scripts/test_quota.py
+          python3 .agents/scripts/test_board.py
 
       - name: Setup Node.js (if package.json exists)
         if: hashFiles('package.json') != ''

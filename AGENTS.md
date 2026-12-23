@@ -58,6 +58,8 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
    - `VISUAL_REVIEW: REQUIRED`: set `"PENDING_USER_REVIEW"`, show the user the files in the evidence folder, and wait for their approval before the next step.
    - Set `"DONE"` in `docs/BOARD.json`, run `dispatch.py --cleanup --handoff <handoff>`, delete the handoff and evidence, commit the ticket with `docs/BOARD.json` (Conventional Commits), and give a short summary.
 
+When the user asks where things stand, run `python3 .agents/scripts/board.py --text` (or `--open` for the page) instead of reading state files by hand.
+
 ## 4. Bugs and memory
 - Fix every bug from the user, CI or audit red-to-green: first a failing regression test that reproduces it, then the fix.
 - Encode failure modes in types, context-encoded file names or lint rules rather than prose in `docs/ARCHITECTURE.md`.
