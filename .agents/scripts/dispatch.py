@@ -25,6 +25,7 @@ from aidlc_state import (
     spec_tags,
     state_digest,
     state_path,
+    ticket_id,
     utc_now,
 )
 import findings
@@ -677,7 +678,7 @@ def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool
         if head.returncode != 0:
             print("ERROR: Cannot read HEAD. The repo needs at least one commit before dispatch.", file=sys.stderr)
             sys.exit(1)
-        state = {"ticket": handoff_path.stem.replace("handoff_", ""), "base_sha": head.stdout.strip(), "spec": text, "tags": spec_tags(text),
+        state = {"ticket": ticket_id(handoff_path), "base_sha": head.stdout.strip(), "spec": text, "tags": spec_tags(text),
                  "failures": 0, "status": "ACTIVE", "last_impl_provider": "", "last_impl_agent": "", "last_impl_tier": 0, "history": [{"event": "created", "at": now_iso()}]}
         print(f"[Dispatch] Froze the spec and BASE_SHA {state['base_sha'][:12]} in {state_path(handoff_path)}")
     if refresh_spec:
@@ -711,7 +712,7 @@ def main():
     if args.cleanup:
         path = state_path(handoff_path)
         if remove_state(handoff_path):
-            print(f"[Dispatch] Removed {path} and its signature.")
+            print(f"[Dispatch] Removed {path}.")
         else:
             print(f"[Dispatch] No state file for this ticket ({path}).")
         return

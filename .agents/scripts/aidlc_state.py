@@ -2,13 +2,10 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
-import hmac
 import json
 import os
 import re
-import secrets
 import subprocess
-import sys
 from pathlib import Path
 
 MAX_FAILURES = 3
@@ -54,95 +51,42 @@ def state_dir() -> Path:
 def state_path(handoff_path: Path) -> Path:
     return state_dir() / f"{ticket_id(handoff_path)}.json"
 
-KEY_ENV = "AIDLC_STATE_KEY_FILE"
-SIG_DOMAIN = b"aidlc-state-v1\0"
-
-
 class StateTamper(ValueError):
-    """The state file is unsigned, its signature is wrong, or the key to check it is missing."""
+    """The state file is not valid JSON or belongs to another ticket."""
 
 
-def key_path() -> Path:
-    return Path(os.environ.get(KEY_ENV) or Path.home() / ".config" / "aidlc" / "state.key").expanduser()
-
-def read_key() -> bytes | None:
-    path = key_path()
+def read_state_file(path: Path) -> dict:
     try:
-        text = path.read_text("utf-8").strip()
-    except FileNotFoundError:
-        return None
-    try:
-        key = bytes.fromhex(text)
-    except ValueError:
-        raise StateTamper(f"The state key {path} is not hex.") from None
-    if len(key) < 32:
-        raise StateTamper(f"The state key {path} is shorter than 32 bytes.")
-    return key
-
-def ensure_key() -> bytes:
-    key = read_key()
-    if key is not None:
-        return key
-    path = key_path()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        return read_key() or b""
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(secrets.token_hex(32) + "\n")
-    print(f"[Dispatch] Created the state signing key {path} (mode 600). Keep it outside every repository.", file=sys.stderr)
-    return read_key() or b""
-
-def sig_path(path: Path) -> Path:
-    return path.with_name(path.name + ".sig")
-
-def sign_bytes(key: bytes, ticket: str, data: bytes) -> str:
-    return hmac.new(key, SIG_DOMAIN + ticket.encode("utf-8") + b"\0" + data, hashlib.sha256).hexdigest()
-
-def verify_state_file(path: Path) -> None:
-    key = read_key()
-    if key is None:
-        raise StateTamper(f"No state key at {key_path()}, so {path.name} cannot be checked. Only dispatch creates the key.")
-    sig = sig_path(path)
-    if not sig.exists():
-        raise StateTamper(f"{path.name} has no signature file ({sig.name}).")
-    expected = sign_bytes(key, path.stem, path.read_bytes())
-    if not hmac.compare_digest(expected, sig.read_text("utf-8").strip()):
-        raise StateTamper(f"{path.name} does not match its signature; something other than dispatch changed it.")
+        state = json.loads(path.read_text("utf-8"))
+    except ValueError as err:
+        raise StateTamper(f"{path.name} is not valid JSON ({err}); something other than dispatch wrote it.") from None
+    if not isinstance(state, dict) or state.get("ticket") != path.stem:
+        raise StateTamper(f"{path.name} does not belong to ticket {path.stem}; it was copied from another ticket or rewritten.")
+    return state
 
 def load_state(handoff_path: Path) -> dict | None:
     path = state_path(handoff_path)
     if not path.exists():
         return None
-    verify_state_file(path)
-    return json.loads(path.read_text("utf-8"))
+    return read_state_file(path)
 
 def save_state(handoff_path: Path, state: dict) -> None:
     path = state_path(handoff_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = (json.dumps(state, indent=2) + "\n").encode("utf-8")
-    sig = sign_bytes(ensure_key(), path.stem, data)
     tmp = path.with_suffix(".tmp")
-    tmp_sig = path.with_suffix(".sig.tmp")
-    tmp.write_bytes(data)
-    tmp_sig.write_text(sig + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
-    os.replace(tmp_sig, sig_path(path))
 
 def remove_state(handoff_path: Path) -> bool:
     path = state_path(handoff_path)
     existed = path.exists()
     path.unlink(missing_ok=True)
-    sig_path(path).unlink(missing_ok=True)
     return existed
 
 def state_digest(handoff_path: Path) -> str:
+    """SHA-256 of this ticket's state file, or "" when it does not exist. Dispatch keeps it in memory while a worker runs."""
     path = state_path(handoff_path)
-    if not path.exists():
-        return ""
-    sig = sig_path(path)
-    return hashlib.sha256(path.read_bytes() + b"\0" + (sig.read_bytes() if sig.exists() else b"")).hexdigest()
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
 
 def parse_spec_tag(spec: str, key: str, default: str = "") -> str:
     match = re.search(rf"^\s*{key}:\s*([A-Za-z0-9_-]+)", spec, re.IGNORECASE | re.MULTILINE)

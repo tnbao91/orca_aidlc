@@ -40,7 +40,7 @@ class BoardTest(unittest.TestCase):
         shutil.copytree(HERE, r / ".agents" / "scripts", ignore=shutil.ignore_patterns("__pycache__", "test_*.py"))
         (r / "docs").mkdir()
         (r / "docs" / "BOARD.json").write_text(json.dumps(BOARD))
-        self.env = dict(os.environ, AIDLC_STATE_KEY_FILE=str(self.root / "state.key"), **GIT_ENV)
+        self.env = dict(os.environ, **GIT_ENV)
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("commit", "-qm", "base")
@@ -48,8 +48,6 @@ class BoardTest(unittest.TestCase):
         sys.path.insert(0, str(r / ".agents" / "scripts"))
         cwd = os.getcwd()
         os.chdir(r)
-        old_env = os.environ.get("AIDLC_STATE_KEY_FILE")
-        os.environ["AIDLC_STATE_KEY_FILE"] = self.env["AIDLC_STATE_KEY_FILE"]
         try:
             import aidlc_state
             aidlc_state.save_state(Path("handoff_s_abc123_T-05.md"), state("s_abc123_T-05", failures=1, last="failure"))
@@ -60,10 +58,6 @@ class BoardTest(unittest.TestCase):
         finally:
             os.chdir(cwd)
             sys.path.pop(0)
-            if old_env is None:
-                os.environ.pop("AIDLC_STATE_KEY_FILE", None)
-            else:
-                os.environ["AIDLC_STATE_KEY_FILE"] = old_env
             sys.modules.pop("aidlc_state", None)
         common = r / ".git"
         (common / "aidlc-dispatch.lock").write_text(json.dumps(
