@@ -14,11 +14,13 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from aidlc_state import (
     MAX_FAILURES,
+    StateTamper,
     load_state,
     mark_quota,
     parse_spec_tag,
     read_usage,
     record_dispatch,
+    remove_state,
     save_state,
     spec_tags,
     state_digest,
@@ -31,6 +33,14 @@ ROUTING_FILE = Path(".agents/routing.json")
 ORCA_CONFIG_FILE = Path(".orca/config.json")
 EFFORT_ORDER = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 QUOTA_TOKENS = ("quota", "rate limit", "rate_limit", "usage limit", "429", "capacity")
+EXIT_STATE_TAMPER = 7
+
+def state_tamper_exit(detail: str) -> None:
+    print(
+        f"ERROR: [STATE TAMPER] {detail} Do not retry, reset or clean up this ticket; ask the user how to proceed.",
+        file=sys.stderr,
+    )
+    sys.exit(EXIT_STATE_TAMPER)
 
 def load_routing() -> dict:
     return json.loads(ROUTING_FILE.read_text("utf-8"))
@@ -405,8 +415,7 @@ def run_with_fallback(
         outcome = wait_for_worker(handoff_path, heading, before, dispatch_id, timeout_s, poll_s)
 
         if state_digest(handoff_path) != state_before:
-            print(f"ERROR: The dispatcher state file {state_path(handoff_path)} changed while the worker ran. Not trusting this run.", file=sys.stderr)
-            sys.exit(1)
+            state_tamper_exit(f"The dispatcher state file {state_path(handoff_path)} changed while the worker ran.")
         if outcome == "timeout":
             if dispatch_id:
                 subprocess.run(["orca", "orchestration", "worker-stop", "--dispatch", dispatch_id, "--json"], capture_output=True, text=True)
@@ -530,7 +539,10 @@ def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool
         print(f"ERROR: Handoff '{handoff_path}' not found.", file=sys.stderr)
         sys.exit(1)
     text = handoff_path.read_text("utf-8")
-    state = load_state(handoff_path)
+    try:
+        state = load_state(handoff_path)
+    except StateTamper as err:
+        state_tamper_exit(str(err))
     if state is None:
         if role != "implement":
             print("ERROR: No dispatcher state for this ticket. Run the implement role first.", file=sys.stderr)
@@ -583,9 +595,8 @@ def main():
     handoff_path = Path(args.handoff)
     if args.cleanup:
         path = state_path(handoff_path)
-        if path.exists():
-            path.unlink()
-            print(f"[Dispatch] Removed {path}.")
+        if remove_state(handoff_path):
+            print(f"[Dispatch] Removed {path} and its signature.")
         else:
             print(f"[Dispatch] No state file for this ticket ({path}).")
         return

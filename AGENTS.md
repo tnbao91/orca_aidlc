@@ -53,6 +53,7 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
    | `4` | audit | the auditor changed files | report it; don't trust the verdict |
    | `5` | audit | AUDIT FAILED | re-run implement (one tier up), then audit again |
    | `6` | both | BLOCKED after 3 failed attempts | mark `"BLOCKED"` in `docs/BOARD.json` and ask the user; pass `--reset` once they decide |
+   | `7` | both | `[STATE TAMPER]`: the ticket's state file was changed or is unsigned | stop and ask the user; don't retry, `--reset` or `--cleanup` |
 
 6. **Close the ticket** after AUDIT PASSED:
    - `VISUAL_REVIEW: REQUIRED`: set `"PENDING_USER_REVIEW"`, show the user the files in the evidence folder, and wait for their approval before the next step.
