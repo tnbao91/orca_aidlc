@@ -94,10 +94,10 @@ docs/BOARD.json              Ticket backlog
 .agents/routing.json         Catalog by tier, provider switches and groups, quota cooldown, complexity map
 .agents/scripts/dispatch.py  Routing, worker start/wait, gate re-run, audit, escalation
 .agents/scripts/check_slop.py  Hard gate
+.agents/scripts/board.py       Status board: a local HTML page of where every ticket stands
 .agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
 .agents/scripts/orca_usage.py  Reads subscription usage from `orca account list --json`
 .agents/scripts/code_scan.py   Blanks comments and strings for the gate's split-line check
-.agents/scripts/board.py       Status board: a local HTML page of where every ticket stands
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
 .agents/presets/playable/    Playable ads preset: bridge, network adapters, build, packaging, gate
 docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
