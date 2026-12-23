@@ -17,6 +17,7 @@ The repository is a template: copy it into a project, then let the Lead fill in 
 - [Exit codes](#exit-codes)
 - [The hard gate](#the-hard-gate)
 - [Learned rules](#learned-rules)
+- [Finding the ticket that broke a batch](#finding-the-ticket-that-broke-a-batch)
 - [Configuration](#configuration)
 - [Known limits](#known-limits)
 - [Security notes](#security-notes)
@@ -102,6 +103,7 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 .agents/scripts/code_scan.py   Blanks comments and strings for the gate's split-line check
 .agents/scripts/findings.py    Records each failure dispatch sees, by kind, in the findings ledger
 .agents/scripts/learn_rules.py Lead only: lists failure kinds that repeat across tickets
+.agents/scripts/find_bad_ticket.py Bisects a red batch branch to the ticket commit that broke it
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
 .agents/presets/playable/    Playable ads preset: bridge, network adapters, build, packaging, gate
 docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
@@ -260,6 +262,24 @@ The gate gets stricter as a project goes, with you deciding each step:
 
 Workers cannot take part: `docs/` and `.agents/` are protected files, so a worker that edits `ARCHITECTURE.md`, `learned_rules.json` or a `slop_rules.json` fails the gate. `--min-tickets` changes the threshold and `--json` gives machine-readable output.
 
+## Finding the ticket that broke a batch
+
+When CI on a batch PR is red, `find_bad_ticket.py` (a bisect over ticket commits) finds the first commit that fails, with its ticket id:
+
+```bash
+python3 .agents/scripts/find_bad_ticket.py --cmd "npm test"
+python3 .agents/scripts/find_bad_ticket.py --base origin/main --setup "npm ci" --cmd "npm run typecheck" --cmd "npm test" --runs 2
+```
+
+It takes the first-parent commits between the base (default `origin/main`, else `main`, `origin/master`, `master`) and `HEAD`, one per closed ticket, checks that `HEAD` fails and the base passes, then binary-searches, so 16 tickets take about 6 runs. Every check runs in a temporary git worktree that is removed afterwards; your branch, worktree and uncommitted files are not touched. `--setup` runs before the checks at each commit (for example `npm ci`), `--runs N` repeats the checks to expose a flaky test, and `--json` prints the result for other tools. It prints the commit, its subject, the `T-…` ids in its message, the files it changed and the failing output.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Found the first bad commit |
+| 1 | Error, including a `--setup` command that failed at some commit |
+| 2 | `HEAD` passes here, so the red CI depends on CI's environment or is flaky |
+| 3 | The base already fails, so no ticket on this branch caused it |
+
 ## Configuration
 
 **`.orca/config.json`:** one entry per agent name used in routing:
@@ -302,6 +322,7 @@ Core workflow:
 - **Two dispatches at the same moment may pick the same provider.** Neither has started a worker yet, so neither shows in the other's usage.
 - **One dispatch per worktree.** The lock stops a second dispatch in the same worktree. Concurrent Leads need their own worktrees, and their uncommitted work would still mix if they shared one.
 - **Learned rules only see what dispatch sees.** Failures a worker fixes during its own run never reach the ledger, kinds group by the gate's exact message or the auditor's own tag (an auditor that tags the same problem two ways splits it in two), and nothing checks the ledger, so a worker could add fake lines. That can only produce a proposal, which still needs your yes.
+- **`find_bad_ticket.py` needs one commit per ticket.** It blames a whole commit, so a ticket split over several commits is found at the commit that broke, and two tickets squashed into one commit are blamed together. It reads ticket ids only from commit messages. Commands that need services, secrets or caches only CI has will pass locally, which it reports as exit `2`.
 - **`VERIFY_CMD` runs without a shell.** Pipes, `&&`, `~` and environment-variable expansion do not work in the line itself; put them in a package script.
 
 The hard gate:
