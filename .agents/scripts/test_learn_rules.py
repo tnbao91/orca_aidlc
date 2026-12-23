@@ -88,7 +88,7 @@ class Repo:
         worker = self.root / "fake_worker.py"
         worker.write_text(FAKE_WORKER)
         self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", FAKE_WORKER=str(worker),
-                        AIDLC_STATE_KEY_FILE=str(self.root / "state.key"), **GIT_ENV)
+                        **GIT_ENV)
 
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, env=dict(os.environ, **GIT_ENV))
