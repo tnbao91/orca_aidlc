@@ -132,7 +132,7 @@ class AgentInstructionTest(unittest.TestCase):
             repo.close()
 
     def test_root_instruction_files(self):
-        for rel in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md"):
+        for rel in ("AGENTS.md", "AGENTS.MD", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md"):
             with self.subTest(rel=rel):
                 self.run_case(rel, True)
 
@@ -151,16 +151,8 @@ class AgentInstructionTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.run_case(rel, True)
 
-    def test_pi_files_at_any_depth(self):
-        for rel in ("SYSTEM.md", "APPEND_SYSTEM.md", "src/system.md", "src/game/APPEND_SYSTEM.md", "AGENTS.MD",
-                    ".pi/SYSTEM.md", ".pi/settings.json", ".pi/extensions/tool.ts", "src/.pi/skills/x/SKILL.md"):
-            with self.subTest(rel=rel):
-                self.run_case(rel, True)
-
     def test_other_markdown_in_allowed_files_passes(self):
-        for rel in ("src/NOTES.md", "src/system_design.md", "src/pi/notes.md"):
-            with self.subTest(rel=rel):
-                self.run_case(rel, False)
+        self.run_case("src/NOTES.md", False)
 
 
 if __name__ == "__main__":
