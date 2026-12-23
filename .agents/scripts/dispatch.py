@@ -100,7 +100,15 @@ def pick_best_candidate(
     quotas: dict | None = None,
     threshold: float = 90,
     band: float = 10,
-) -> dict:
+    exclude_agents: set[str] | None = None,
+    stronger_than: int | None = None,
+) -> dict | None:
+    """Pick an agent, preferring any provider other than exclude_provider.
+
+    When only exclude_provider is left, stay in it but never pick one of
+    exclude_agents (the previous implementer's model), and prefer a tier
+    stronger than stronger_than. Returns None when that leaves nobody.
+    """
     order = [p for group in groups for p in group]
     quotas = quotas or {}
 
@@ -138,7 +146,60 @@ def pick_best_candidate(
                     _warned.add("cooldown")
                     print("[Dispatch] WARNING: every usable provider is cooling down after a quota hit or is near its usage limit; trying anyway.", file=sys.stderr)
                 return choose(pool)
-    return choose(candidates)
+
+    # No other provider can take the job: stay in the same provider, but never on
+    # the model that just did the work. Quota beats strength: a model near its
+    # limit is used only when no other model in the provider can run.
+    excluded = exclude_agents or set()
+    rest = [c for c in candidates if c["agent"] not in excluded]
+    stronger = [c for c in rest if stronger_than is not None and c["tier"] < stronger_than]
+    for respect_cooldown in (True, False):
+        for pool in (stronger, rest):
+            fresh = [
+                c for c in pool
+                if not (respect_cooldown and (cooling_down(usage, c["provider"]) or quota_full(quotas, c, threshold)))
+            ]
+            if fresh:
+                if not respect_cooldown and "cooldown" not in _warned:
+                    _warned.add("cooldown")
+                    print("[Dispatch] WARNING: every usable model is cooling down after a quota hit or is near its usage limit; trying anyway.", file=sys.stderr)
+                return choose(fresh)
+    return None
+
+def catalog_tier(cfg: dict, agent: str, default: int) -> int:
+    return next((c["tier"] for c in cfg["catalog"] if c["agent"] == agent), default)
+
+def same_model_agents(agent: str) -> set[str]:
+    """The agent itself plus every agent that launches the same Orca agent and model."""
+    if not agent:
+        return set()
+    agents = load_orca_agents()
+    launch = (agents.get(agent, {}).get("orca_agent"), agents.get(agent, {}).get("model"))
+    same = {name for name, entry in agents.items() if launch[1] and (entry.get("orca_agent"), entry.get("model")) == launch}
+    return same | {agent}
+
+def last_implementer(state: dict) -> dict:
+    """Provider, agent and tier of the last implementer; older state files only have the provider and history."""
+    if state.get("last_impl_agent"):
+        return {"provider": state.get("last_impl_provider", ""), "agent": state["last_impl_agent"], "tier": state.get("last_impl_tier")}
+    for event in reversed(state.get("history", [])):
+        if event.get("event") == "start" and event.get("role") == "implement":
+            return {"provider": event.get("provider", ""), "agent": event.get("agent", ""), "tier": event.get("tier")}
+    provider = state.get("last_impl_provider", "")
+    return {"provider": provider, "agent": "", "tier": None} if provider else {}
+
+def no_other_model_exit(role: str, prev: dict, quota_hit: bool) -> None:
+    if role == "audit":
+        hint = "A model never audits its own work."
+    else:
+        hint = "A retry never goes back to the model that just failed; pass --agent to retry with it on purpose."
+    print(
+        f"ERROR: No {'auditor' if role == 'audit' else 'implementer'} can run: the only usable agent is the implementer's own model "
+        f"'{prev.get('agent')}' ({prev.get('provider')}). {hint} Enable another provider or model in .agents/routing.json, "
+        "or wait for a quota to reset.",
+        file=sys.stderr,
+    )
+    sys.exit(2 if quota_hit else 1)
 
 def run_gate(handoff_path: Path) -> tuple[bool, str]:
     res = subprocess.run(
@@ -348,8 +409,14 @@ def run_with_fallback(
             if failures:
                 effort = "medium" if effort == "low" else "high"
 
-            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=(state.get("last_impl_provider") or None) if failures else None, **pick)
-            agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or chosen["agent"]
+            prev = last_implementer(state) if failures else {}
+            chosen = pick_best_candidate(
+                candidates, target_tier, groups, usage, exclude_provider=prev.get("provider") or None,
+                exclude_agents=same_model_agents(prev.get("agent", "")), stronger_than=prev.get("tier"), **pick,
+            )
+            agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or (chosen["agent"] if chosen else "")
+            if not agent:
+                no_other_model_exit(role, prev, bool(excluded_providers))
             explicit_effort = override_effort or parse_spec_tag(spec, "IMPLEMENT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
             effort = fit_effort(agent, (explicit_effort or effort).lower(), efforts, bool(explicit_effort))
@@ -368,17 +435,28 @@ def run_with_fallback(
             )
         else:
             risk = parse_spec_tag(spec, "RISK", "MEDIUM").upper()
-            last_impl = state.get("last_impl_provider", "")
+            prev = last_implementer(state)
             target_tier = 1 if risk == "HIGH" else 2
             effort = "high" if risk == "HIGH" else "medium"
 
-            chosen = pick_best_candidate(candidates, target_tier, groups, usage, exclude_provider=last_impl or None, **pick)
-            agent = override_agent or parse_spec_tag(spec, "AUDIT_AGENT", "") or chosen["agent"]
+            self_models = same_model_agents(prev.get("agent", ""))
+            chosen = pick_best_candidate(
+                candidates, target_tier, groups, usage, exclude_provider=prev.get("provider") or None,
+                exclude_agents=self_models, stronger_than=prev.get("tier"), **pick,
+            )
+            agent = override_agent or parse_spec_tag(spec, "AUDIT_AGENT", "") or (chosen["agent"] if chosen else "")
+            if not agent:
+                no_other_model_exit(role, prev, bool(excluded_providers))
+            if agent in self_models:
+                print(
+                    f"ERROR: The auditor '{agent}' is the implementer's own model. A model never audits its own work; "
+                    "pick another agent.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             explicit_effort = override_effort or parse_spec_tag(spec, "AUDIT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
             effort = fit_effort(agent, (explicit_effort or effort).lower(), efforts, bool(explicit_effort))
-            if last_impl and provider == last_impl:
-                print(f"[Dispatch] WARNING: auditor '{agent}' uses the same provider as the implementer ({provider}).", file=sys.stderr)
             heading = "## AUDIT VERDICT"
 
             task_prompt = (
@@ -391,6 +469,18 @@ def run_with_fallback(
                 "or `2. [magic-number] ...`, using the same kind for the same kind of problem."
             )
 
+        tier = catalog_tier(cfg, agent, chosen["tier"] if chosen else 0)
+        same_provider = bool(prev.get("provider")) and provider == prev.get("provider")
+        same_model = bool(prev.get("agent")) and agent in same_model_agents(prev["agent"])
+        if same_model:
+            print(f"[Dispatch] WARNING: the retry '{agent}' is the model that just failed, as chosen explicitly.", file=sys.stderr)
+        elif same_provider:
+            who = "auditor" if role == "audit" else "retry"
+            print(
+                f"[Dispatch] WARNING: the {who} '{agent}' (tier {tier}) uses the implementer's provider ({provider}) "
+                f"with a different model than '{prev.get('agent') or 'unknown'}'.",
+                file=sys.stderr,
+            )
         before = count_section(handoff_path, heading)
         snapshot = worktree_fingerprint() if role == "audit" else ""
         cmd = [
@@ -404,7 +494,7 @@ def run_with_fallback(
         ]
 
         print(
-            f"[Dispatch] Attempt={attempt + 1} Role={role.upper()} Tier={chosen['tier']} Failures={failures}/{MAX_FAILURES} "
+            f"[Dispatch] Attempt={attempt + 1} Role={role.upper()} Tier={tier} Failures={failures}/{MAX_FAILURES} "
             f"-> Agent='{agent}' ({orca_agent}/{model}, effort={effort}) | {handoff_path.name}"
         )
         start_res = subprocess.run(cmd, capture_output=True, text=True)
@@ -420,10 +510,16 @@ def run_with_fallback(
             sys.exit(1)
 
         record_dispatch(provider)
-        state["history"].append({"event": "start", "role": role, "agent": agent, "provider": provider,
-                                 "tier": chosen["tier"], "effort": effort, "at": now_iso()})
+        event = {"event": "start", "role": role, "agent": agent, "provider": provider, "tier": tier, "effort": effort}
+        if prev:
+            event["same_provider"] = same_provider
+            event["same_model"] = same_model
+            event["after"] = prev.get("agent", "")
+        state["history"].append({**event, "at": now_iso()})
         if role == "implement":
             state["last_impl_provider"] = provider
+            state["last_impl_agent"] = agent
+            state["last_impl_tier"] = tier
         save_state(handoff_path, state)
         state_before = state_digest(handoff_path)
 
@@ -582,7 +678,7 @@ def prepare_state(role: str, handoff_path: Path, refresh_spec: bool, reset: bool
             print("ERROR: Cannot read HEAD. The repo needs at least one commit before dispatch.", file=sys.stderr)
             sys.exit(1)
         state = {"ticket": handoff_path.stem.replace("handoff_", ""), "base_sha": head.stdout.strip(), "spec": text, "tags": spec_tags(text),
-                 "failures": 0, "status": "ACTIVE", "last_impl_provider": "", "history": [{"event": "created", "at": now_iso()}]}
+                 "failures": 0, "status": "ACTIVE", "last_impl_provider": "", "last_impl_agent": "", "last_impl_tier": 0, "history": [{"event": "created", "at": now_iso()}]}
         print(f"[Dispatch] Froze the spec and BASE_SHA {state['base_sha'][:12]} in {state_path(handoff_path)}")
     if refresh_spec:
         state["spec"] = text
