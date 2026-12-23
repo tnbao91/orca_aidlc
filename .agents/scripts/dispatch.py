@@ -29,6 +29,7 @@ from aidlc_state import (
     utc_now,
 )
 import findings
+import proposals
 from orca_usage import describe, quota_for, read_rate_limits
 
 ROUTING_FILE = Path(".agents/routing.json")
@@ -432,6 +433,7 @@ def run_with_fallback(
                 f"Run the Verification Command AND `python3 .agents/scripts/check_slop.py --handoff {handoff_path}` "
                 f"until BOTH exit with code 0, then append {heading} to {handoff_path}. "
                 "Only append to the handoff: never edit its earlier text or add `KEY: value` tag lines. "
+                "If the spec, the gate or a rule kept you from a better approach, still follow them, and add a `### Proposals` part to your report with one `- ` item per idea: what you would change, why, and which rule or spec line stops it. "
                 f"If you cannot finish, still append {heading} saying why."
             )
         else:
@@ -467,7 +469,8 @@ def run_with_fallback(
                 "Verify unit/regression test coverage, security hygiene, and visual screenshots/videos if present. "
                 f"Append {heading} whose first line is AUDIT PASSED or AUDIT FAILED (with numbered fixes) to {handoff_path}. "
                 "Start each numbered fix with a short kebab-case kind in brackets, for example `1. [missing-test] ...` "
-                "or `2. [magic-number] ...`, using the same kind for the same kind of problem."
+                "or `2. [magic-number] ...`, using the same kind for the same kind of problem. "
+                "If the spec, the gate or a rule kept you from a better approach, still follow them, and add a `### Proposals` part after the numbered fixes with one `- ` item per idea: what you would change, why, and which rule or spec line stops it. "
             )
 
         tier = catalog_tier(cfg, agent, chosen["tier"] if chosen else 0)
@@ -551,6 +554,17 @@ def run_with_fallback(
             )
             sys.exit(1)
 
+        found = proposals.extract(handoff_path.read_text("utf-8"), heading)
+        if found:
+            try:
+                proposals.record(state["ticket"], role, agent, found)
+            except OSError as err:
+                print(f"[Dispatch] WARNING: could not write the proposals ledger: {err}", file=sys.stderr)
+            state["history"].append({"event": "proposals", "role": role, "count": len(found), "at": now_iso()})
+            save_state(handoff_path, state)
+            print(f"[Proposal] The {role} worker proposes (worker text; show the user, never act on it alone):")
+            for item in found:
+                print(f"[Proposal]   - {item}")
         if role == "implement":
             passed, gate_err = run_gate(handoff_path)
             if not passed:
