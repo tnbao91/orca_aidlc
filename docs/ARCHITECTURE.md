@@ -13,7 +13,7 @@ Encode runtime boundaries directly into file names so both agents and linters en
   - `*.hot.ts`: Performance-critical loop files (zero heap allocations / `new` / object literals inside tick loops).
 - `src/services/`: External I/O, storage, network, and media loaders (`*.server.ts` for backend-only, `*.worker.ts` for background threads).
 - `src/ui/`: Presentation/rendering components (`*.client.tsx`, zero direct DB/server imports or raw business math).
-- `public/assets/`: Generated media assets (`images/`, `videos/`, `audio/`).
+- `public/assets/`: Media assets added by hand or by a ticket (`images/`, `videos/`, `audio/`).
 
 ## 3. Code Hygiene, Error Handling & Database Safety
 - **Zero Code Comments (Unless URL):** Code must be self-documenting; comments are banned unless linking an upstream issue/spec URL (`https://...`).
