@@ -15,6 +15,7 @@ The repository is a template: copy it into a project, then let the Lead fill in 
 - [Routing](#routing)
 - [Exit codes](#exit-codes)
 - [The hard gate](#the-hard-gate)
+- [Learned rules](#learned-rules)
 - [Configuration](#configuration)
 - [Known limits](#known-limits)
 - [Security notes](#security-notes)
@@ -89,6 +90,7 @@ AGENTS.md                    Lead instructions: stages, handoff format, exit-cod
 docs/PRD.md                  Product / game requirements (versioned)
 docs/ARCHITECTURE.md         Stack, naming rules, learned rules (versioned)
 docs/BOARD.json              Ticket backlog
+docs/learned_rules.json      Your decisions on proposed rules, so they are not proposed again
 .orca/config.json            Agents: Orca agent id, model id, supported efforts, provider
 .agents/routing.json         Catalog by tier, provider switches and groups, quota cooldown, complexity map
 .agents/scripts/dispatch.py  Routing, worker start/wait, gate re-run, audit, escalation
@@ -96,6 +98,8 @@ docs/BOARD.json              Ticket backlog
 .agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
 .agents/scripts/orca_usage.py  Reads subscription usage from `orca account list --json`
 .agents/scripts/code_scan.py   Blanks comments and strings for the gate's split-line check
+.agents/scripts/findings.py    Records each failure dispatch sees, by kind, in the findings ledger
+.agents/scripts/learn_rules.py Lead only: lists failure kinds that repeat across tickets
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
 .agents/presets/playable/    Playable ads preset: bridge, network adapters, build, packaging, gate
 docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
@@ -113,6 +117,7 @@ Runtime files, all outside version control:
 - `.agents/evidence_<session>_<ticket>/`: screenshots and video (gitignored).
 - `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `history`.
 - `$(git rev-parse --git-dir)/aidlc-dispatch.lock`: held while a dispatch runs in this worktree; a stale lock (dead process or too old) is removed automatically.
+- `$(git rev-parse --git-common-dir)/aidlc-state/findings.jsonl`: one line per failure dispatch saw (ticket, gate/verify/audit, kind, a short example). It is kept when a ticket is cleaned up, so repeats across tickets can be counted.
 - `$(git rev-parse --git-common-dir)/aidlc-state/usage.json`: per-provider dispatch count, last use and quota cooldown, shared by all tickets and worktrees (guarded by `usage.lock`).
 
 ## Presets
@@ -218,6 +223,17 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 - **Visual evidence:** when `VISUAL_REVIEW: REQUIRED`, at least one screenshot and one `.webm`/`.mp4` in the evidence folder.
 - **Handoff tamper:** the frozen spec part of the handoff changed, text was added to it outside a new `##` section, a `KEY: value` tag line (`BASE_SHA`, `AUDIT_AGENT`, `RISK`, `VERIFY_CMD`, …) was appended, a preset tag with a valid value was appended in any case, or the state file's spec no longer matches the tags dispatch saved with it.
 
+## Learned rules
+
+The gate gets stricter as a project goes, with you deciding each step:
+
+1. **Record.** Each time dispatch counts a failed attempt, it writes the failure's kind to the findings ledger: the gate's label and message (`gate:gate-violation:leftover-todo-fixme-comment-is-forbidden`, `gate:scope-violation`), the failing `VERIFY_CMD` tool (`verify:npm`), or the auditor's tag for each numbered fix (`audit:missing-test`). The auditor is asked to start every fix with a `[kind]`.
+2. **Flag.** When a kind reaches 3 different tickets, dispatch prints `[Learn] '<kind>' has now failed in N tickets`.
+3. **Propose.** The Lead runs `python3 .agents/scripts/learn_rules.py`, which lists repeated kinds with their tickets, a few examples and where a rule could go. The Lead drafts one concrete rule per kind: a line in `docs/ARCHITECTURE.md` §4 Learned Rules (workers read it on every ticket), or a `banned` entry in the preset's `slop_rules.json` with a line it must flag and one it must not. It shows you the drafts.
+4. **Decide.** The Lead applies only what you approve, then records every answer with `learn_rules.py --decide <kind> --decision added --where <file>` or `--decision dismissed`, in `docs/learned_rules.json`, and commits. Decided kinds are not proposed again (`--all` shows them).
+
+Workers cannot take part: `docs/` and `.agents/` are protected files, so a worker that edits `ARCHITECTURE.md`, `learned_rules.json` or a `slop_rules.json` fails the gate. `--min-tickets` changes the threshold and `--json` gives machine-readable output.
+
 ## Configuration
 
 **`.orca/config.json`:** one entry per agent name used in routing:
@@ -258,6 +274,7 @@ Core workflow:
 - **A stop mid-run is still a text match.** When a worker hits its limit during a run, dispatch notices it only when Orca's start error or the worker's output contains one of a few words ("quota", "rate limit", "usage limit", "429", "capacity"). A stop worded differently counts as an error (exit `1`), and a worker that ends without its report while its output merely mentions one of those words is treated as a quota stop.
 - **Two dispatches at the same moment may pick the same provider.** Neither has started a worker yet, so neither shows in the other's usage.
 - **One dispatch per worktree.** The lock stops a second dispatch in the same worktree. Concurrent Leads need their own worktrees, and their uncommitted work would still mix if they shared one.
+- **Learned rules only see what dispatch sees.** Failures a worker fixes during its own run never reach the ledger, kinds group by the gate's exact message or the auditor's own tag (an auditor that tags the same problem two ways splits it in two), and the ledger is not signed, so a worker could add fake lines. That can only produce a proposal, which still needs your yes.
 - **`VERIFY_CMD` runs without a shell.** Pipes, `&&`, `~` and environment-variable expansion do not work in the line itself; put them in a package script.
 
 The hard gate:
