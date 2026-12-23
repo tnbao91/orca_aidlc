@@ -18,6 +18,7 @@ The repository is a template: copy it into a project, then let the Lead fill in 
 - [The hard gate](#the-hard-gate)
 - [Learned rules](#learned-rules)
 - [Configuration](#configuration)
+- [Upgrading a project](#upgrading-a-project)
 - [Known limits](#known-limits)
 - [Security notes](#security-notes)
 - [License](#license)
@@ -102,6 +103,7 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 .agents/scripts/code_scan.py   Blanks comments and strings for the gate's split-line check
 .agents/scripts/findings.py    Records each failure dispatch sees, by kind, in the findings ledger
 .agents/scripts/learn_rules.py Lead only: lists failure kinds that repeat across tickets
+.agents/scripts/upgrade.py     Brings a project's copy of the template up to a newer template version
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
 .agents/presets/playable/    Playable ads preset: bridge, network adapters, build, packaging, gate
 docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
@@ -290,6 +292,27 @@ Workers cannot take part: `docs/` and `.agents/` are protected files, so a worke
 
 **`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files and runs the gate script tests. Each preset's job runs only when the PR touches that preset (`.agents/presets/<name>/` or `docs/presets/<name>/`) or anything else under `.agents/` or `.github/`, which every preset depends on; `.github/scripts/ci-changes.sh` decides, and a skipped job counts as passed. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents` and `pytest` (a run with no tests collected passes). Every step can fail the PR.
 
+## Upgrading a project
+
+A project copied from this template can take later template versions without losing its own work:
+
+```bash
+python3 .agents/scripts/upgrade.py            # plan: what would be added, updated, merged, deleted or kept
+python3 .agents/scripts/upgrade.py --diff     # the plan plus a unified diff of every change
+python3 .agents/scripts/upgrade.py --apply    # write it (refuses a dirty worktree), then review with git diff and commit
+```
+
+The template defaults to `https://github.com/tnbao91/orca_aidlc` at `main`; `--from <url or path>` and `--ref <branch, tag or commit>` choose another. After `--apply` the source, ref and template commit are recorded in `.agents/template.json`, and later runs use them.
+
+| Files | What the upgrade does |
+| --- | --- |
+| `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/BOARD.json`, `docs/learned_rules.json`, `README.md`, `LICENSE`, `public/`, and anything the template never had | Never touched |
+| Template files you never edited (the file equals some version in the template's history) | Replaced by the new version, or deleted when the template removed them |
+| Template files you edited | Merged three ways against the template commit in `.agents/template.json`. A clean merge is written; otherwise your file stays and the template's version is written next to it as `<file>.upgrade-new` (exit `9`) |
+| `.agents/routing.json`, `.orca/config.json` | Every value you set stays; only top-level keys new in the template are added |
+| `.agents/presets/*/slop_rules.json` | Your rules stay (including learned ones) and the template's new `banned` patterns, protected files and paired suffixes are added |
+| `.gitignore` | Missing template lines are appended |
+
 ## Known limits
 
 Core workflow:
@@ -302,6 +325,7 @@ Core workflow:
 - **Two dispatches at the same moment may pick the same provider.** Neither has started a worker yet, so neither shows in the other's usage.
 - **One dispatch per worktree.** The lock stops a second dispatch in the same worktree. Concurrent Leads need their own worktrees, and their uncommitted work would still mix if they shared one.
 - **Learned rules only see what dispatch sees.** Failures a worker fixes during its own run never reach the ledger, kinds group by the gate's exact message or the auditor's own tag (an auditor that tags the same problem two ways splits it in two), and nothing checks the ledger, so a worker could add fake lines. That can only produce a proposal, which still needs your yes.
+- **The first upgrade cannot merge.** Before `.agents/template.json` exists there is no recorded base, so every template file you edited becomes a conflict with an `.upgrade-new` file to merge by hand. Key-only merging of `routing.json` and `.orca/config.json` never changes a value, so a value the template changed on purpose (a new model id, a renamed agent) reaches you only if you copy it; a nested key new in the template is not added either. Your `README.md` stays yours, so template documentation changes do not reach it.
 - **`VERIFY_CMD` runs without a shell.** Pipes, `&&`, `~` and environment-variable expansion do not work in the line itself; put them in a package script.
 
 The hard gate:
