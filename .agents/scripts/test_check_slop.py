@@ -145,6 +145,48 @@ class CommentBanTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
 
+class GlobScopeTest(unittest.TestCase):
+    def run_files(self, allowed, files):
+        repo = Repo(allowed)
+        try:
+            for rel in files:
+                repo.write(rel, "export const a = 1;\n" if not rel.endswith(".json") else "{}\n")
+            return repo.gate()
+        finally:
+            repo.close()
+
+    def test_directory_and_globs_cover_files(self):
+        rc, out = self.run_files(["src/ui/**", "tests/", "src/*.ts", "**/*.test.js"],
+                                 ["src/ui/a.js", "src/ui/deep/b.js", "tests/c.js", "src/d.ts", "lib/x/e.test.js"])
+        self.assertEqual(rc, 0, out)
+
+    def test_single_star_stays_in_one_folder(self):
+        rc, out = self.run_files(["src/*.ts"], ["src/deep/a.ts"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[SCOPE VIOLATION]", out)
+
+    def test_glob_does_not_open_protected_files(self):
+        for rel in ("src/ui/CLAUDE.md", "src/ui/.claude/settings.json"):
+            with self.subTest(rel=rel):
+                rc, out = self.run_files(["src/ui/**"], [rel])
+                self.assertEqual(rc, 1, out)
+                self.assertIn("[PROTECTED FILE]", out)
+
+    def test_glob_does_not_open_tooling_config(self):
+        rc, out = self.run_files(["src/**"], ["src/tsconfig.json"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[PROTECTED CONFIG]", out)
+        rc, out = self.run_files(["src/**", "src/tsconfig.json"], ["src/tsconfig.json"])
+        self.assertEqual(rc, 0, out)
+
+    def test_glob_that_matches_everything_is_refused(self):
+        for entry in ("**", "**/*", "*"):
+            with self.subTest(entry=entry):
+                rc, out = self.run_files([entry], ["src/a.js"])
+                self.assertEqual(rc, 1, out)
+                self.assertIn("[BROAD SCOPE]", out)
+
+
 class AgentInstructionTest(unittest.TestCase):
     def run_case(self, rel, expect_fail):
         repo = Repo([rel])

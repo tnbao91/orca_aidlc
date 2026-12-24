@@ -243,6 +243,15 @@ class LintTest(unittest.TestCase):
         for kind in ("[no-allowed-files]", "[no-verify]", "[no-budget]", "[no-complexity]", "[no-e2e]"):
             self.assertIn(kind, kinds)
 
+    def test_globs(self):
+        base = SPEC.split("## Allowed Files")[0] + "## Allowed Files\n"
+        blocking, _ = self.lint(base + "- `src/ui/**`\n- `src/**/*.test.js`\n")
+        self.assertEqual(blocking, [])
+        blocking, _ = self.lint(base + "- `**`\n- `docs/**`\n")
+        kinds = " ".join(blocking)
+        self.assertIn("[broad-scope]", kinds)
+        self.assertIn("[protected-allowed-file] 'docs/**'", kinds)
+
     def test_unknown_command(self):
         blocking, _ = self.lint(SPEC.replace("git --version", "./scripts/nope.sh"))
         self.assertTrue(any("[verify-not-found]" in b for b in blocking), blocking)
