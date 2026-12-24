@@ -112,8 +112,6 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
 .agents/presets/unity-mobile/  Unity mobile preset: Unity batch-mode gate and its Editor package
 docs/presets/unity-mobile/STANDARD.md  The Unity mobile standard the preset enforces
-.agents/presets/rive-web/    Rive web preset: agent-built Rive scenes and the web app that plays them
-docs/presets/rive-web/STANDARD.md  The Rive web standard the preset enforces
 .github/workflows/ci.yml     PR checks
 public/assets/               Media assets, added by hand or by a ticket
 ```
@@ -137,7 +135,6 @@ A preset adds rules and a gate for one kind of work without changing the core wo
 | --- | --- | --- |
 | `playable` | HTML5 playable ads for AppLovin, Unity Ads, Liftoff, Meta, Moloco, Mintegral, Google Ads and TikTok | [README](.agents/presets/playable/README.md), [standard](docs/presets/playable/STANDARD.md) |
 | `unity-mobile` | Unity mobile games for Android and iOS (URP), gated with the real Unity Editor in batch mode | [README](.agents/presets/unity-mobile/README.md), [standard](docs/presets/unity-mobile/STANDARD.md) |
-| `rive-web` | Web apps whose Rive scenes are written by agents with the Rive CLI, gated with the CLI and headless Chromium | [README](.agents/presets/rive-web/README.md), [standard](docs/presets/rive-web/STANDARD.md) |
 
 ## Running a ticket
 
@@ -327,7 +324,6 @@ Presets:
 
 - **Playable preset:** the runtime checks need Playwright's Chromium and WebKit on the machine that runs the gate. Each network's own test tool (Mintegral's especially) and real devices stay manual.
 - **Unity mobile preset:** the gate has run only against a fake Unity executable; `gate.py --selftest` on the Mac is its first real run. Unity 7 is still a pre-release, the gate runs on the Mac only (no CI), each new worktree re-imports `Library/` unless uwt is set up (see the preset README), even then the first open compiles every script, and the gate stops while an Editor has the same worktree open.
-- **Rive web preset:** the shape of `rive inspect --json` and `rive --once` output is not documented, so the gate reads them defensively, and its first runs with the real CLI are in CI. A scene with Luau scripts plays nothing until you publish it, so the app's browser test can only cover scenes without scripts. Publishing needs your Rive login, and on the Free plan the published file carries Rive's splash or watermark.
 
 ## Security notes
 
