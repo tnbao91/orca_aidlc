@@ -26,6 +26,7 @@ Then open `~/my-game` in Orca, start a Lead session and tell it what to build. T
 - [Exit codes](#exit-codes)
 - [The hard gate](#the-hard-gate)
 - [Learned rules](#learned-rules)
+- [Recordings and the model ledger](#recordings-and-the-model-ledger)
 - [Finding the ticket that broke a batch](#finding-the-ticket-that-broke-a-batch)
 - [Configuration](#configuration)
 - [Upgrading a project](#upgrading-a-project)
@@ -137,6 +138,9 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 .agents/scripts/findings.py    Records each failure dispatch sees, by kind, in the findings ledger
 .agents/scripts/learn_rules.py Lead only: lists failure kinds that repeat across tickets
 .agents/scripts/proposals.py   Lists worker proposals and records the user's decision on each
+.agents/scripts/orca_record.py Records every `orca` call a dispatch run makes, with secrets cut
+.agents/scripts/orca_replay.py Checks recordings against today's parsers, prints Orca's JSON shapes, or acts as a fake `orca`
+.agents/scripts/model_ledger.py Per-model ledger of every worker dispatch, and its summary per model
 .agents/scripts/init.py        Starts a project from the template in one command; --check re-checks agents and models
 .agents/scripts/upgrade.py     Brings a project's copy of the template up to a newer template version
 .agents/scripts/find_bad_ticket.py Bisects a red batch branch to the ticket commit that broke it
@@ -159,6 +163,8 @@ Runtime files, all outside version control:
 - `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `last_impl_agent`, `last_impl_tier`, `history` (each start records its agent, provider and tier, and on audits and retries `same_provider`, `same_model` and the implementer it followed in `after`). While a worker runs, dispatch keeps a SHA-256 hash of this file in memory and checks it when the worker ends; see [Known limits](#known-limits) for what that does and does not stop. State lives per machine, in this clone's `.git`, and is never pushed. A `.json.sig` file or `~/.config/aidlc/state.key` left by an older version is no longer used and can be deleted.
 - `$(git rev-parse --git-dir)/aidlc-dispatch.lock`: held while a dispatch runs in this worktree; a stale lock (dead process or too old) is removed automatically.
 - `$(git rev-parse --git-common-dir)/aidlc-state/findings.jsonl`: one line per failure dispatch saw (ticket, gate/verify/audit/review, or `worker` for a worker stopped on bad credentials, an error, silence, a timeout or a kill; kind; a short example). It is kept when a ticket is cleaned up, so repeats across tickets can be counted.
+- `$(git rev-parse --git-common-dir)/aidlc-state/runs/<session>_<ticket>/<UTC time>_<role>_<pid>.jsonl`: the recording of one dispatch run (see [Recordings and the model ledger](#recordings-and-the-model-ledger)). The newest `record_keep_runs` (default 50) are kept.
+- `$(git rev-parse --git-common-dir)/aidlc-state/model_ledger.jsonl`: one line per worker dispatch started, with its model and outcome. Kept when a ticket is cleaned up.
 - `$(git rev-parse --git-common-dir)/aidlc-state/usage.json`: per-provider dispatch count, last use, quota cooldown (`quota_until`) and credential cooldown (`auth_until`, with the redacted line in `auth_error`), shared by all tickets and worktrees (guarded by `usage.lock`). `dispatch.py --clear-cooldown <provider>` clears both once a key is fixed or a limit has reset.
 
 ## Presets
@@ -191,6 +197,7 @@ Useful flags:
 | `--reset` | Clear the failure count and `BLOCKED` status after you decide how to continue |
 | `--cleanup` | Delete the ticket's state file and review record once it is `DONE` (no `--role` needed) |
 | `--skip-review` | Freeze the spec without a passed spec review; only when you say so |
+| `--no-record` | Do not record this run's `orca` calls (`"record_runs": false` in `routing.json` turns recording off for good) |
 
 A handoff needs at least one verification line. Each line is one plain command, run without a shell, in order:
 
@@ -306,6 +313,26 @@ The gate gets stricter as a project goes, with you deciding each step:
 
 Workers cannot take part: `docs/` and `.agents/` are protected files, so a worker that edits `ARCHITECTURE.md`, `learned_rules.json` or a `slop_rules.json` fails the gate. `--min-tickets` changes the threshold and `--json` gives machine-readable output.
 
+## Recordings and the model ledger
+
+**Recordings.** Each `dispatch.py` run with a role writes one file under `$(git rev-parse --git-common-dir)/aidlc-state/runs/<session>_<ticket>/`, so it is never committed. It holds every `orca` call the run made (`worker-start`, `check`, `worker-read`, `worker-show`, `worker-stop`, `account list`): the arguments, exit code, stdout, stderr and timing, and what dispatch read out of each reply (the dispatch id, `worker_done`, a credential error, a stop reason, the rate-limit providers). A reply equal to the previous one of the same command is stored once. When a worker ends, the file also gets the text it appended to its report and, for an implement run, the files it changed. Before anything is written, values that look like keys or tokens (`sk-…`, `AIza…`, `ghp_…`, bearer tokens, JWTs, `"apiKey": …`, `API_KEY=…`), email addresses and your home folder are replaced.
+
+```bash
+python3 .agents/scripts/orca_replay.py --list                    # recordings in this clone
+python3 .agents/scripts/orca_replay.py --shapes <recording>      # JSON key paths of each orca command's replies
+python3 .agents/scripts/orca_replay.py --check  <recording>      # do today's parsers read the replies as dispatch did?
+```
+
+`--check` exits `1` when a reply is read differently today, or when a `worker-start` Orca accepted has no dispatch id dispatch can find. `test_replay.py` runs it on every file in `.agents/scripts/fixtures/recordings/`, and replays a recorded ticket in a fresh repo with `orca_replay.py --serve` standing in for `orca`: each command gets its recorded replies in order, and a `worker-start` redoes what that worker did. Recordings hold worker output and your code, so read one before you copy it into `fixtures/recordings/` of a public repository.
+
+**Model ledger.** Dispatch appends one line per worker it starts to `aidlc-state/model_ledger.jsonl`: ticket, role, agent, Orca agent and model, provider, tier, effort, attempt, start, end, duration, dispatch id, recording file, outcome and the dispatch exit code; audits add the implementer whose work they judged, and spec reviews the planned implementer. Outcomes are `passed`, `gate_failed`, `verify_failed` (implement), `audit_passed`, `audit_failed` (audit), `spec_ok`, `spec_needs_work` (review), and for any role `auth` or `quota` (dispatch moved to another provider), `timeout`, `idle`, `stopped`, `no_report`, `no_verdict`, `start_failed`, `edited_files`, `interrupted` or `error`. Token and cost fields (`usage`) appear only when Orca's own `worker-show` or `worker-read` JSON carries them under a known key; nothing is estimated.
+
+```bash
+python3 .agents/scripts/model_ledger.py                  # per model: runs, implement pass rate, audits of its work, verdicts it gave, median time, problems
+python3 .agents/scripts/model_ledger.py --role implement --since 2026-12-01
+python3 .agents/scripts/model_ledger.py --json           # the same for other tools; --rows prints the raw lines
+```
+
 ## Finding the ticket that broke a batch
 
 When CI on a batch PR is red, `find_bad_ticket.py` (a bisect over ticket commits) finds the first commit that fails, with its ticket id:
@@ -355,6 +382,7 @@ It takes the first-parent commits between the base (default `origin/main`, else 
 - `complexity_map`: target tier and effort per complexity.
 - `spec_review`: `required_from` is the lowest `COMPLEXITY` whose implement run needs a passed review (`LOW` for every ticket, `never` to turn it off; default `never` when the key is missing), and `tier` and `effort` set the reviewer (default 3, `medium`).
 - `worker_timeout_minutes`: how long dispatch waits for a worker's report before stopping it (60 in the template, and the default when the key is missing). `verify_timeout_minutes`: the limit for each `VERIFY_CMD` (20). Both must be numbers above 0, or dispatch exits `1`.
+- `record_runs`: record every `orca` call of a dispatch run (default `true`); `record_keep_runs`: how many recordings to keep, newest first (default 50, `0` keeps all).
 - Optional keys: `worker_poll_seconds` (default 15), `orca_usage_timeout_seconds` (default 30) and `max_binary_file_kb` (default 2048, the size cap for binary files outside `public/assets/`).
 
 **`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff, evidence or spec review files (`.agents/review_*`) and runs the gate script tests. Each preset's job runs only when the PR touches that preset (`.agents/presets/<name>/` or `docs/presets/<name>/`) or anything else under `.agents/` or `.github/`, which every preset depends on; `.github/scripts/ci-changes.sh` decides, and a skipped job counts as passed. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents`, the typecheck and `pytest` (a run with no tests collected passes). The typecheck is `.github/scripts/py-typecheck.sh`: mypy when `mypy.ini`, `.mypy.ini`, `[tool.mypy]` in `pyproject.toml` or `[mypy]` in `setup.cfg` exists (`mypy` when that config sets `files`, otherwise `mypy .`), pyright when `pyrightconfig.json` or `[tool.pyright]` exists, installed with pip unless already on PATH. With neither, the step warns and passes, because CI cannot guess which code to check or how strictly; the Lead puts the config into `T-01`. Every step can fail the PR.
@@ -393,6 +421,7 @@ Core workflow:
 - **Two dispatches at the same moment may pick the same provider.** Neither has started a worker yet, so neither shows in the other's usage.
 - **One dispatch per worktree.** The lock stops a second dispatch in the same worktree. Concurrent Leads need their own worktrees, and their uncommitted work would still mix if they shared one.
 - **A folder or glob in Allowed Files widens what the gate lets through.** Inside it, any new file passes the scope check, so the auditor is the only check that each file belongs to the ticket. `MAX_NET_LINES` still counts every added line.
+- **Recordings and the ledger are local and unchecked.** Like `findings.jsonl`, nothing hashes them, so a worker could add or change lines; they feed tests and summaries, never routing. Secrets are cut by pattern, so a key in a shape none of the patterns knows would be kept; read a recording before you share it. A long `worker-read` reply is stored on every poll where it changed, so a long run can make a file of a few MB. A replay redoes a worker's files and report but not its timing, so it tests how dispatch reads Orca's replies, not how long it waits.
 - **Proposals are worker text.** They can argue for dropping a rule a worker found inconvenient, and nothing checks `proposals.jsonl`, so a worker could add lines to it. They only reach you through the Lead.
 - **Learned rules only see what dispatch sees.** Failures a worker fixes during its own run never reach the ledger, kinds group by the gate's exact message or the auditor's own tag (an auditor that tags the same problem two ways splits it in two), and nothing checks the ledger, so a worker could add fake lines. That can only produce a proposal, which still needs your yes.
 - **The spec review is advice plus a lock, not proof.** The reviewer is a model and can miss a gap or invent one; `--skip-review` and a new review are the ways past a wrong verdict. The planned implementer is the one routing would pick at review time; by the implement run usage may have moved and another agent, possibly from the reviewer's provider, may implement. The review record in `aidlc-state/reviews/` is not hashed, so a worker running in another worktree of the same clone could write an `ok` record for a ticket that has not been frozen yet. The review flow has run only against a fake `orca`.

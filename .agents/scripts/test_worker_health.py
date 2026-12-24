@@ -376,6 +376,8 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(self.stopped(), ["d1_claude"])
         self.assertFalse(self.lock().exists())
         self.assertIn(f"signal {int(signal.SIGTERM)}", [e.get("reason") for e in self.history()])
+        ledger = (self.r.repo / ".git" / "aidlc-state" / "model_ledger.jsonl").read_text().splitlines()
+        self.assertEqual([(json.loads(x)["outcome"], json.loads(x)["exit"]) for x in ledger], [("interrupted", 128 + signal.SIGTERM)])
 
 
 if __name__ == "__main__":

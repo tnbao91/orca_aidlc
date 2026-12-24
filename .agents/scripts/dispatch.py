@@ -34,6 +34,8 @@ from aidlc_state import (
     utc_now,
 )
 import findings
+import model_ledger
+import orca_record
 import proposals
 import spec_lint
 import worker_health
@@ -317,6 +319,18 @@ def now_iso() -> str:
 
 _warned: set[str] = set()
 _active: dict = {"dispatch": ""}
+_last_raw: dict[str, str] = {"read": "", "show": ""}
+
+def ledger_outcome(outcome: str) -> None:
+    """The outcome of the worker run in progress; the ledger line is written when dispatch moves on or exits."""
+    entry = _active.get("entry")
+    if entry is not None and not entry.closed:
+        entry.set(outcome=outcome)
+
+def close_entry(outcome: str | None = None, exit_code: int | None = None) -> None:
+    entry = _active.pop("entry", None)
+    if entry is not None:
+        entry.close(outcome, exit_code)
 
 def record_worker_finding(state: dict, event: dict) -> None:
     """worker:<auth|reason>:<provider> in findings.jsonl, which outlives --cleanup. Not a code rule, so no [Learn] hint."""
@@ -330,6 +344,7 @@ def record_worker_finding(state: dict, event: dict) -> None:
 def on_signal(signum: int, _frame) -> None:
     """Killed by the Lead or Ctrl-C: stop the running worker, note it in the state, and exit so the lock is released."""
     dispatch_id = _active.get("dispatch", "")
+    ledger_outcome("interrupted")
     stopped = stop_worker(dispatch_id) if dispatch_id else False
     state = _active.get("state")
     if dispatch_id and state is not None:
@@ -385,27 +400,38 @@ def count_section(handoff_path: Path, heading: str) -> int:
     return len(re.findall(rf"^{re.escape(heading)}\b", handoff_path.read_text("utf-8"), flags=re.MULTILINE))
 
 def orca_json(args: list[str]) -> str:
-    res = subprocess.run(["orca", "orchestration", *args, "--json"], capture_output=True, text=True)
+    try:
+        res = orca_record.run(["orca", "orchestration", *args, "--json"])
+    except OSError:
+        return ""
     return res.stdout
 
 def worker_done_seen(dispatch_id: str, wait_s: float) -> bool:
     out = orca_json(["check", "--peek", "--wait", "--types", "worker_done", "--timeout-ms", str(max(1, int(wait_s * 1000)))])
-    return dispatch_id in out
+    seen = dispatch_id in out
+    orca_record.current().derived(worker_done=seen, dispatch=dispatch_id)
+    return seen
 
 def read_worker_output(dispatch_id: str, limit: int = 200) -> str:
-    return orca_json(["worker-read", "--dispatch", dispatch_id, "--limit", str(limit)])
+    raw = orca_json(["worker-read", "--dispatch", dispatch_id, "--limit", str(limit)])
+    if raw.strip():
+        _last_raw["read"] = raw
+    text = worker_health.output_text(raw)
+    orca_record.current().derived(has_text=bool(text.strip()), auth_line=worker_health.auth_error(text))
+    return raw
 
 def show_worker(dispatch_id: str) -> str:
-    return orca_json(["worker-show", "--dispatch", dispatch_id])
+    raw = orca_json(["worker-show", "--dispatch", dispatch_id])
+    if raw.strip():
+        _last_raw["show"] = raw
+    orca_record.current().derived(stop_reason=worker_health.stop_reason(raw))
+    return raw
 
 def stop_worker(dispatch_id: str) -> bool:
     if not dispatch_id:
         return False
     try:
-        res = subprocess.run(
-            ["orca", "orchestration", "worker-stop", "--dispatch", dispatch_id, "--json"],
-            capture_output=True, text=True, timeout=120,
-        )
+        res = orca_record.run(["orca", "orchestration", "worker-stop", "--dispatch", dispatch_id, "--json"], timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return res.returncode == 0
@@ -446,6 +472,29 @@ def worktree_fingerprint(skip: frozenset[str] = frozenset()) -> str:
             h.update(path.read_bytes())
     return h.hexdigest()
 
+def record_worker_end(
+    role: str, agent: str, dispatch_id: str, outcome: str, report: Path, report_len: int, handoff_path: Path,
+) -> None:
+    """Usage numbers for the ledger, and what the worker wrote, in the recording so a replay can redo it."""
+    if dispatch_id:
+        show_worker(dispatch_id)
+    usage = model_ledger.usage_from(_last_raw["show"], _last_raw["read"])
+    entry = _active.get("entry")
+    if usage and entry is not None:
+        entry.set(usage=usage)
+    rec = orca_record.current()
+    if not rec.active:
+        return
+    try:
+        added = report.read_text("utf-8")[report_len:] if report.exists() else ""
+    except OSError:
+        added = ""
+    event = {"role": role, "agent": agent, "dispatch": dispatch_id, "outcome": outcome,
+             "report": rel_to_top(report), "report_added": orca_record.redact(added)}
+    if role == "implement":
+        event.update(orca_record.changed_files({rel_to_top(handoff_path), rel_to_top(review_path(handoff_path))}))
+    rec.event("worker_end", **event)
+
 def dispatch_id_from(stdout: str) -> str:
     try:
         data = json.loads(stdout)
@@ -483,6 +532,7 @@ def run_with_fallback(
     poll_s = float(cfg.get("worker_poll_seconds", 15))
     verify_timeout_s = routing_minutes(cfg, "verify_timeout_minutes", 20) * 60
     ticket = handoff_path.stem.replace("handoff_", "")
+    orca_record.current().event("state", base_sha=base_sha, failures=failures, status=state.get("status", ""))
     max_attempts = max(4, len({c["provider"] for c in cfg["catalog"]}))
     use_orca_usage = cfg.get("orca_usage", True)
     threshold = float(cfg.get("quota_threshold_percent", 90))
@@ -683,18 +733,39 @@ def run_with_fallback(
             f"[Dispatch] Attempt={attempt + 1} Role={role.upper()} Tier={tier} Failures={failures}/{MAX_FAILURES} "
             f"-> Agent='{agent}' ({orca_agent}/{model}, effort={effort}) | {handoff_path.name}"
         )
-        start_res = subprocess.run(cmd, capture_output=True, text=True)
+        entry = model_ledger.Entry(
+            ticket=state["ticket"], role=role, agent=agent, orca_agent=orca_agent, model=model, provider=provider,
+            tier=tier, effort=effort or "", attempt=attempt + 1, failures=failures,
+        )
+        entry.set(recording=orca_record.current().path.name if orca_record.current().active else "")
+        if role == "audit":
+            entry.set(implementer=prev.get("agent", ""))
+        elif role == "review":
+            entry.set(planned_implementer=prev.get("agent", ""))
+        elif prev:
+            entry.set(after=prev.get("agent", ""))
+        _active["entry"] = entry
+        report_len = len(report.read_text("utf-8")) if report.exists() else 0
+        try:
+            start_res = orca_record.run(cmd)
+        except OSError as err:
+            ledger_outcome("start_failed")
+            print(f"ERROR: Cannot run orca: {err}", file=sys.stderr)
+            sys.exit(1)
 
         if start_res.returncode != 0:
             combined = f"{start_res.stdout}\n{start_res.stderr}"
             bad_key = worker_health.auth_error(worker_health.output_text(start_res.stdout) + "\n" + start_res.stderr, 60)
             if bad_key:
+                close_entry("auth")
                 drop_for_auth(provider, agent, bad_key)
                 continue
             if any(tok in combined.lower() for tok in QUOTA_TOKENS) and not override_agent:
+                close_entry("quota")
                 print(f"[Dispatch] Provider '{provider}' hit quota/rate limit. Auto-falling back...", file=sys.stderr)
                 drop_for_quota(provider)
                 continue
+            ledger_outcome("start_failed")
             print(start_res.stderr or start_res.stdout, file=sys.stderr)
             sys.exit(1)
 
@@ -716,6 +787,9 @@ def run_with_fallback(
         state_before = state_digest(handoff_path)
 
         dispatch_id = dispatch_id_from(start_res.stdout)
+        orca_record.current().derived(dispatch_id=dispatch_id)
+        entry.set(dispatch=dispatch_id)
+        _last_raw.update(read="", show="")
         if not dispatch_id:
             print("[Dispatch] WARNING: no dispatch id in the worker-start receipt; waiting on the handoff only.", file=sys.stderr)
         print(f"[Dispatch] Worker started (dispatch={dispatch_id or 'unknown'}). Waiting for {heading} in {handoff_path.name}...")
@@ -728,9 +802,12 @@ def run_with_fallback(
                        agent=agent, provider=provider)
         outcome, detail = wait_for_worker(report, heading, before, dispatch_id, timeout_s, poll_s, watch)
         _active.update(dispatch="")
+        record_worker_end(role, agent, dispatch_id, outcome, report, report_len, handoff_path)
 
         if state_digest(handoff_path) != state_before:
             state_tamper_exit(f"The dispatcher state file {state_path(handoff_path)} changed while the worker ran.")
+        if outcome != "reported":
+            ledger_outcome({"done_no_report": "no_report"}.get(outcome, outcome))
         if outcome == "timeout":
             stopped = stop_worker(dispatch_id)
             note_stop({"event": "worker_stopped", "reason": "timeout", "role": role, "agent": agent, "provider": provider, "stopped": stopped})
@@ -739,6 +816,7 @@ def run_with_fallback(
         if outcome == "auth":
             stopped = stop_worker(dispatch_id)
             print(f"[Dispatch] The worker is stuck on a credential error; {'stopped it' if stopped else 'could not confirm the stop'}.", file=sys.stderr)
+            close_entry("auth")
             drop_for_auth(provider, agent, detail)
             continue
         if outcome == "idle":
@@ -755,9 +833,11 @@ def run_with_fallback(
             output = worker_health.output_text(read_worker_output(dispatch_id))
             bad_key = worker_health.auth_error(output)
             if bad_key:
+                close_entry("auth")
                 drop_for_auth(provider, agent, bad_key)
                 continue
             if any(tok in output.lower() for tok in QUOTA_TOKENS) and not override_agent:
+                close_entry("quota")
                 print(f"[Dispatch] Worker on '{provider}' stopped on quota/rate limit. Auto-falling back...", file=sys.stderr)
                 drop_for_quota(provider)
                 continue
@@ -792,22 +872,27 @@ def run_with_fallback(
             if not passed:
                 print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
                 append_to_handoff(handoff_path, f"\n## GATE FEEDBACK (failed attempt {failures + 1})\n```\n{gate_err.strip()}\n```\n")
+                ledger_outcome("gate_failed")
                 record_failure(handoff_path, state, "gate", 3, findings.gate_findings(gate_err))
             verified, verify_err = run_verification(spec, verify_timeout_s)
             if not verified:
                 print("[Dispatch] The gate passed but the Verification Command FAILED when run by dispatch.", file=sys.stderr)
                 append_to_handoff(handoff_path, f"\n## VERIFY FEEDBACK (failed attempt {failures + 1})\n```\n{verify_err.strip()}\n```\n")
+                ledger_outcome("verify_failed")
                 record_failure(handoff_path, state, "verify", 3, findings.verify_findings(verify_err))
+            ledger_outcome("passed")
             return
 
         if worktree_fingerprint(skip) != snapshot:
             who = "reviewer" if role == "review" else "auditor"
             print(f"[Dispatch] The {who} changed files in the worktree. Its verdict cannot be trusted.", file=sys.stderr)
+            ledger_outcome("edited_files")
             sys.exit(4)
         if role == "review":
             finish_review(handoff_path, state, report, {"agent": agent, "provider": provider, "tier": tier}, prev)
         verdict = latest_verdict(handoff_path)
         if verdict == "passed":
+            ledger_outcome("audit_passed")
             state["history"].append({"event": "audit_passed", "at": now_iso()})
             save_state(handoff_path, state)
             print("[Dispatch] AUDIT PASSED.")
@@ -817,7 +902,9 @@ def run_with_fallback(
                       f"(proposals.py --ticket {state['ticket']}) before setting DONE. --cleanup refuses until each is decided.")
             return
         if verdict == "failed":
+            ledger_outcome("audit_failed")
             record_failure(handoff_path, state, "audit", 5, findings.audit_findings(latest_verdict_body(handoff_path)))
+        ledger_outcome("no_verdict")
         print("ERROR: The auditor's ## AUDIT VERDICT does not start with AUDIT PASSED or AUDIT FAILED.", file=sys.stderr)
         sys.exit(1)
 
@@ -915,6 +1002,7 @@ def finish_review(handoff_path: Path, state: dict, report: Path, reviewer: dict,
         "source": "model", "reviewer": reviewer, "planned_implementer": planned.get("agent", ""), "at": now_iso(),
     }
     save_review_record(handoff_path, record)
+    ledger_outcome({"ok": "spec_ok", "needs_work": "spec_needs_work"}.get(verdict, "no_verdict"))
     if verdict == "ok":
         print(f"[Dispatch] SPEC OK ({reviewer['agent']}). Review: {report}")
         sys.exit(0)
@@ -1090,6 +1178,7 @@ def main():
     parser.add_argument("--cleanup", action="store_true", help="Lead only: delete the ticket's state file once it is DONE")
     parser.add_argument("--skip-review", action="store_true", help="Lead only, when the user says so: freeze the spec without a passed spec review")
     parser.add_argument("--clear-cooldown", metavar="PROVIDER", help="after the user fixed a key or a limit reset: let routing use this provider again")
+    parser.add_argument("--no-record", action="store_true", help="do not record this run's orca calls (routing.json record_runs turns it off for good)")
     args = parser.parse_args()
 
     if args.clear_cooldown:
@@ -1125,11 +1214,22 @@ def main():
     acquire_worktree_lock(handoff_path, args.role, max_age_s)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, on_signal)
-    if args.role == "review":
-        run_review(cfg, handoff_path, args.agent, args.effort)
-        return
-    state = prepare_state(cfg, args.role, handoff_path, args.refresh_spec, args.reset, args.skip_review)
-    run_with_fallback(cfg, args.role, handoff_path, state, args.agent, args.effort)
+    if cfg.get("record_runs", True) and not args.no_record:
+        orca_record.start(ticket_id(handoff_path), args.role, keep=int(cfg.get("record_keep_runs", orca_record.DEFAULT_KEEP)),
+                          handoff=rel_to_top(handoff_path), args=sys.argv[1:])
+    code: int | None = 0
+    try:
+        if args.role == "review":
+            run_review(cfg, handoff_path, args.agent, args.effort)
+            return
+        state = prepare_state(cfg, args.role, handoff_path, args.refresh_spec, args.reset, args.skip_review)
+        run_with_fallback(cfg, args.role, handoff_path, state, args.agent, args.effort)
+    except SystemExit as err:
+        code = err.code if isinstance(err.code, int) or err.code is None else 1
+        raise
+    finally:
+        close_entry(exit_code=code or 0)
+        orca_record.stop(code or 0)
 
 if __name__ == "__main__":
     main()

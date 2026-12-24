@@ -98,5 +98,7 @@
     "required_from": "LOW",
     "tier": 3,
     "effort": "medium"
-  }
+  },
+  "record_runs": true,
+  "record_keep_runs": 50
 }
