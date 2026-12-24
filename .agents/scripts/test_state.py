@@ -200,6 +200,38 @@ class StateHashTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertFalse(self.r.state.exists())
 
+    def test_bad_timeout_in_routing_exits_1(self):
+        routing = self.r.repo / ".agents" / "routing.json"
+        for key, value in (("worker_timeout_minutes", "60m"), ("verify_timeout_minutes", 0)):
+            with self.subTest(key=key):
+                routing.write_text(json.dumps(dict(ROUTING, **{key: value})))
+                rc, out = self.r.dispatch("implement")
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"'{key}' in .agents/routing.json must be a number of minutes above 0", out)
+
+    def test_verify_timeout_comes_from_routing(self):
+        routing = self.r.repo / ".agents" / "routing.json"
+        routing.write_text(json.dumps(dict(ROUTING, verify_timeout_minutes=0.02)))
+        self.r.handoff.write_text(self.r.handoff.read_text().replace("VERIFY_CMD: true", "VERIFY_CMD: sleep 5"))
+        self.r.git("add", "-A")
+        self.r.git("commit", "-qm", "routing")
+        rc, out = self.r.dispatch("implement")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("Timed out after 0.02 min", self.r.handoff.read_text())
+
+    def test_missing_remote_warns_on_first_freeze(self):
+        rc, out = self.r.dispatch("implement")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("has no git remote", out)
+        other = Repo()
+        try:
+            other.git("remote", "add", "origin", "https://example.invalid/game.git")
+            rc, out = other.dispatch("implement")
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("has no git remote", out)
+        finally:
+            other.close()
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_preset_readers_agree_with_python(self):
         self.assertEqual(self.r.dispatch("implement")[0], 0)

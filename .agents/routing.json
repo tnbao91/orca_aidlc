@@ -70,6 +70,8 @@
     "payg": []
   },
   "quota_cooldown_minutes": 60,
+  "worker_timeout_minutes": 60,
+  "verify_timeout_minutes": 20,
   "complexity_map": {
     "LOW": {
       "target_tier": 4,

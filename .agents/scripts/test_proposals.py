@@ -1,4 +1,4 @@
-"""Tests for worker proposals (proposals.py and dispatch.py).
+"""Tests for worker proposals and the user's decisions on them (proposals.py and dispatch.py).
 
 Run from the repo root: python3 .agents/scripts/test_proposals.py
 Dispatch runs against a fake `orca` on PATH; nothing here calls the real Orca.
@@ -70,6 +70,74 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(events.count("proposals"), 2)
         rc, out = self.r.gate()
         self.assertEqual(rc, 0, out)
+
+    def proposals(self, *args):
+        return self.r.run(".agents/scripts/proposals.py", *args)
+
+    def cleanup(self):
+        return self.r.run(".agents/scripts/dispatch.py", "--cleanup", "--handoff", str(self.r.handoff))
+
+    def test_decisions_gate_cleanup(self):
+        rc, out = self.r.dispatch("implement")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("show them to the user before DONE", out)
+        rc, out = self.r.dispatch("audit")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("3 proposal(s) for this ticket wait for the user's decision", out)
+        ids = [r["id"] for r in json.loads(self.proposals("--json")[1])]
+        self.assertEqual(len(set(ids)), 3)
+
+        rc, out = self.cleanup()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("3 worker proposal(s) without the user's decision", out)
+        self.assertIn(ids[0], out)
+        self.assertTrue(self.r.state.exists())
+
+        rc, out = self.proposals("--decide", ids[0], "--decision", "accepted", "--note", "use the lookup table")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.proposals()
+        self.assertNotIn(ids[0], out)
+        self.assertIn(ids[1], out)
+        self.assertIn("1 decided proposal(s) hidden", out)
+        rows = json.loads(self.proposals("--all", "--json")[1])
+        self.assertEqual([r["decision"] for r in rows], ["accepted", "", ""])
+        self.assertEqual(rows[0]["note"], "use the lookup table")
+        self.assertEqual(self.cleanup()[0], 1)
+
+        rc, out = self.proposals("--decide", "all", "--ticket", "s_t_T01", "--decision", "rejected")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("No proposals waiting for a decision.", self.proposals()[1])
+        rows = json.loads(self.proposals("--all", "--json")[1])
+        self.assertEqual([r["decision"] for r in rows], ["accepted", "rejected", "rejected"])
+        rc, out = self.cleanup()
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.r.state.exists())
+
+    def test_decide_errors(self):
+        self.assertEqual(self.r.dispatch("implement")[0], 0)
+        rc, out = self.proposals("--decide", "pdeadbeef", "--decision", "accepted")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("No proposal with id pdeadbeef", out)
+        rc, out = self.proposals("--decide", "all", "--decision", "accepted")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("needs --ticket", out)
+        rc, out = self.proposals("--decide", "all")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("--decision accepted|rejected", out)
+        rc, out = self.proposals("--decision", "accepted")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(json.loads(self.proposals("--json")[1])), 2)
+
+    def test_rows_without_id_from_older_dispatch(self):
+        ledger = self.r.root / "repo" / ".git" / "aidlc-state" / "proposals.jsonl"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps({"ticket": "s_t_T01", "role": "implement", "agent": "a1", "text": "old idea",
+                                      "at": "2026-12-24T00:00:00+00:00"}) + "\n")
+        first = json.loads(self.proposals("--json")[1])[0]["id"]
+        self.assertEqual(first, json.loads(self.proposals("--json")[1])[0]["id"])
+        rc, out = self.proposals("--decide", first, "--decision", "rejected")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.loads(self.proposals("--json")[1]), [])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Status board: which tickets are running, need you, wait on the Lead, are pending or done.
 
-Reads docs/BOARD.json in this worktree, every ticket state file in $(git common dir)/aidlc-state/ and the
+Reads docs/BOARD.json in this worktree, every ticket state file and undecided worker proposal in $(git common dir)/aidlc-state/ and the
 dispatch lock of every worktree. Writes one self-contained HTML page (no scripts, no network) and/or prints
 a text summary. Read-only: it never changes a ticket.
 
@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from aidlc_state import MAX_FAILURES, load_state
+import proposals
 
 COLUMNS = (
     ("running", "Running"),
@@ -131,6 +132,9 @@ def classify(entry: dict, now: float) -> tuple[str, str]:
         return "needs_you", f"state file refused: {entry['state_error']}"
     if lock and lock["alive"]:
         return "running", f"{lock['role']} for {ago(now - lock['since'])} in {lock['worktree']}"
+    if entry.get("proposals"):
+        return "needs_you", (f"{entry['proposals']} worker proposal(s) wait for your decision; the Lead shows them, "
+                             "then records each answer with proposals.py --decide")
     if board_status == "DONE":
         return "done", ""
     if board_status == "BLOCKED" or (state and state.get("status") == "BLOCKED"):
@@ -153,6 +157,10 @@ def collect(root: Path) -> dict:
     tickets, board_error = read_board(root / "docs" / "BOARD.json")
     states = read_states(common)
     locks = read_locks(common)
+    waiting: dict[str, int] = {}
+    for row in proposals.undecided():
+        name = str(row.get("ticket", ""))
+        waiting[name] = waiting.get(name, 0) + 1
     now = time.time()
     entries: dict[str, dict] = {}
     for t in tickets:
@@ -160,7 +168,7 @@ def collect(root: Path) -> dict:
         entries[tid] = {"id": tid, "title": str(t.get("title") or t.get("name") or t.get("summary") or ""),
                         "board_status": str(t.get("status", "PENDING")), "complexity": str(t.get("complexity", "")),
                         "risk": str(t.get("risk", "")), "depends_on": [str(d) for d in t.get("depends_on", []) or []]}
-    for name in sorted(set(states) | set(locks)):
+    for name in sorted(set(states) | set(locks) | set(waiting)):
         session, tid = split_ticket(name)
         e = entries.setdefault(tid, {"id": tid, "title": "", "board_status": "", "complexity": "", "risk": "", "depends_on": []})
         e["session"] = session
@@ -169,6 +177,7 @@ def collect(root: Path) -> dict:
             e["state_error"] = states[name]["error"]
         if name in locks:
             e["lock"] = locks[name]
+        e["proposals"] = e.get("proposals", 0) + waiting.get(name, 0)
     done = {tid for tid, e in entries.items() if e["board_status"].upper() == "DONE"}
     columns: dict[str, list[dict]] = {key: [] for key, _ in COLUMNS}
     for e in entries.values():

@@ -37,8 +37,8 @@ jobs:
 
       - name: Check for forbidden agent temporary files
         run: |
-          if git ls-files '.agents/handoff_*' '.agents/evidence_*' | grep -q .; then
-            echo "ERROR: Temporary agent handoff/evidence files must not be committed."
+          if git ls-files '.agents/handoff_*' '.agents/evidence_*' '.agents/review_*' | grep .; then
+            echo "ERROR: Temporary agent handoff, evidence and spec review files must not be committed."
             exit 1
           fi
 
@@ -73,12 +73,15 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install & Run Lint, Typecheck, and Tests (Python)
+      # The typecheck runs only when the project configures mypy or pyright
+      # (see .github/scripts/py-typecheck.sh); without one the step warns.
+      - name: Install & Run Lint, Typecheck (when configured), and Tests (Python)
         if: hashFiles('requirements.txt', 'pyproject.toml') != ''
         run: |
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           pip install ruff pytest
           ruff check . --extend-exclude .agents
+          bash .github/scripts/py-typecheck.sh
           pytest || [ $? -eq 5 ]
 
   playable-preset:
