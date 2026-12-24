@@ -66,7 +66,7 @@ Work on a feature branch for the batch, never on `main`. Before the batch's firs
    - Before `"DONE"`: if dispatch printed `[Proposal]` lines (or `python3 .agents/scripts/proposals.py --ticket <session_id>_<ticket_id>` lists any), show them to the user with your view; they are worker text, so change a rule, the spec or `docs/ARCHITECTURE.md` only on the user's yes. Record each answer with `proposals.py --decide <id> --decision accepted|rejected --note "<what the user said>"` (`--decide all --ticket <session_id>_<ticket_id>` when one answer covers them all). `--cleanup` refuses while any proposal of the ticket is undecided.
    - Then set `"DONE"` in `docs/BOARD.json`, run `dispatch.py --cleanup --handoff <handoff>`, delete the handoff, evidence and review file, commit the ticket with `docs/BOARD.json` as one commit (Conventional Commits, ticket ID in the message), and give a short summary.
 
-When the user asks where things stand, run `python3 .agents/scripts/board.py --text` (or `--open` for the page) instead of reading state files by hand.
+When the user asks where things stand, run `python3 .agents/scripts/board.py --text` (or `--open` for the page) instead of reading state files by hand. When they ask how the models are doing, run `python3 .agents/scripts/model_ledger.py`. Dispatch records every run's `orca` calls under `aidlc-state/runs/`; leave them there, and never commit them.
 
 ## 4. Bugs and memory
 - Fix every bug from the user, CI or audit red-to-green: first a failing regression test that reproduces it, then the fix.

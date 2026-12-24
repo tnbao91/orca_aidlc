@@ -11,6 +11,8 @@ import json
 import subprocess
 import time
 
+import orca_record
+
 # Orca agent id -> key under result.rateLimits.
 RATE_LIMIT_KEYS = {
     "claude": "claude",
@@ -31,16 +33,20 @@ BUCKET_GROUPS = (
 def read_rate_limits(timeout_s: float = 30) -> dict | None:
     """Return result.rateLimits, or None when Orca cannot be read."""
     try:
-        res = subprocess.run(
-            ["orca", "account", "list", "--json"],
-            capture_output=True, text=True, timeout=timeout_s,
-        )
+        res = orca_record.run(["orca", "account", "list", "--json"], timeout=timeout_s)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if res.returncode != 0:
         return None
+    limits = parse_rate_limits(res.stdout)
+    orca_record.current().derived(rate_limit_keys=sorted(limits) if limits else None)
+    return limits
+
+
+def parse_rate_limits(stdout: str) -> dict | None:
+    """result.rateLimits from `orca account list --json` output, or None."""
     try:
-        data = json.loads(res.stdout)
+        data = json.loads(stdout)
     except json.JSONDecodeError:
         return None
     limits = (data.get("result") or {}).get("rateLimits") if isinstance(data, dict) else None
