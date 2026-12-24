@@ -330,6 +330,10 @@ def main():
         reported: set[tuple[int, int]] = set()
         for line_no, content in added:
             stripped = content.strip()
+            if is_code_file and COMMENT_LINE_PATTERN.match(stripped) and not re.search(r"https?://", stripped):
+                errors.append(
+                    f"[COMMENT SLOP] {f}:{line_no} -> Code comments are banned unless linking an upstream URL | `{stripped[:80]}`"
+                )
             for idx, (regex, msg, label) in enumerate(rules):
                 if regex.search(stripped):
                     reported.add((idx, line_no))
@@ -345,11 +349,6 @@ def main():
                 where = f"{first}-{last}" if last > first else str(first)
                 errors.append(f"[{label}] {f}:{where} -> {msg} (split across lines) | Code: `{snippet[:80]}`")
 
-            if is_code_file and COMMENT_LINE_PATTERN.match(stripped):
-                if not re.search(r"https?://", stripped):
-                    errors.append(
-                        f"[COMMENT SLOP] {f}:{line_no} -> Code comments are banned unless linking an upstream URL | `{stripped[:80]}`"
-                    )
 
         if "test" in f.lower() or "spec" in f.lower():
             diff_full = subprocess.check_output(["git", "diff", base, "--", f], text=True)
