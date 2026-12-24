@@ -39,7 +39,7 @@ Work on a feature branch for the batch, never on `main`. Before the batch's firs
    - Pass `--agent` / `--effort` only if the user asked for a model for this run. `--agent` must name an agent in `.orca/config.json`; an explicit effort its model doesn't list exits `1`.
    - The first implement run freezes the spec and `BASE_SHA`. Workers may only append to the handoff; a changed spec or an appended `KEY: value` line fails the gate as `[HANDOFF TAMPER]`. To change the spec yourself, edit the handoff, run the spec review again, then pass `--refresh-spec`.
    - One dispatch per worktree at a time; use a separate Orca worktree for each concurrent Lead.
-   - Dispatch re-runs `check_slop.py` and the frozen `VERIFY_CMD` lines after the worker finishes. Don't consume `worker_done` mail for a Dispatch while `dispatch.py` is waiting on it.
+   - Dispatch re-runs `check_slop.py` and the frozen `VERIFY_CMD` lines after the worker finishes. Don't consume `worker_done` or `escalation` mail for a Dispatch while `dispatch.py` is waiting on it; it peeks at both.
 
 5. **Audit:** `python3 .agents/scripts/dispatch.py --role audit --handoff <handoff>`. Dispatch picks a different provider from the implementer (a different model in the same provider if no other is usable, never the implementer's own model) and runs the auditor in this worktree.
 

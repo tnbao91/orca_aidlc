@@ -71,7 +71,7 @@ class FromDispatch(unittest.TestCase):
 
     def rows(self):
         path = self.r.repo / ".git" / "aidlc-state" / "model_ledger.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return model_ledger.read(path)
 
     def test_one_line_per_worker_with_outcome(self):
         self.assertEqual(self.r.dispatch("implement", FAKE_MODE_claude="hang_auth")[0], 0)
@@ -113,7 +113,7 @@ class Review(unittest.TestCase):
         self.assertEqual(r.dispatch("review", FAKE_REVIEW="SPEC NEEDS WORK")[0], 8)
         self.assertEqual(r.dispatch("review")[0], 0)
         path = r.repo / ".git" / "aidlc-state" / "model_ledger.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows = model_ledger.read(path)
         self.assertEqual([(x["role"], x["outcome"], x["exit"]) for x in rows], [("review", "spec_needs_work", 8), ("review", "spec_ok", 0)])
         self.assertTrue(rows[0]["planned_implementer"])
 

@@ -30,17 +30,67 @@ BUCKET_GROUPS = (
 )
 
 
-def read_rate_limits(timeout_s: float = 30) -> dict | None:
-    """Return result.rateLimits, or None when Orca cannot be read."""
+# The last `orca account list --json` reply this process read ("" when none or it failed).
+_last_reply = {"stdout": None}
+
+
+def read_account_list(timeout_s: float = 30) -> str:
+    """stdout of `orca account list --json`, or "" when Orca cannot be read."""
     try:
         res = orca_record.run(["orca", "account", "list", "--json"], timeout=timeout_s)
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    if res.returncode != 0:
-        return None
-    limits = parse_rate_limits(res.stdout)
-    orca_record.current().derived(rate_limit_keys=sorted(limits) if limits else None)
-    return limits
+        _last_reply["stdout"] = ""
+        return ""
+    _last_reply["stdout"] = res.stdout if res.returncode == 0 else ""
+    if res.returncode == 0:
+        limits = parse_rate_limits(res.stdout)
+        orca_record.current().derived(
+            rate_limit_keys=sorted(limits) if limits else None,
+            not_signed_in=sorted(not_signed_in(res.stdout)),
+        )
+    return _last_reply["stdout"]
+
+
+def read_rate_limits(timeout_s: float = 30) -> dict | None:
+    """Return result.rateLimits, or None when Orca cannot be read."""
+    stdout = read_account_list(timeout_s)
+    return parse_rate_limits(stdout) if stdout else None
+
+
+def last_account_list(timeout_s: float = 30) -> str:
+    """The account list this process already read, else read it once now."""
+    if _last_reply["stdout"] is None:
+        return read_account_list(timeout_s)
+    return _last_reply["stdout"]
+
+
+def not_signed_in(stdout: str) -> dict[str, str]:
+    """Orca agent id -> what Orca says, for agents `orca account list` shows as not signed in.
+
+    Signs: rateLimits.<agent>.error saying "not signed in", or result.<agent>.systemDefault.hasAuth false with no
+    managed account. Only a warning: an agent pointed at an API key or a custom gateway can still run.
+    """
+    try:
+        data = json.loads(stdout or "")
+    except ValueError:
+        return {}
+    result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result, dict):
+        return {}
+    out: dict[str, str] = {}
+    limits = result.get("rateLimits")
+    for agent, entry in (limits.items() if isinstance(limits, dict) else []):
+        error = entry.get("error") if isinstance(entry, dict) else None
+        if isinstance(error, str) and "not signed in" in error.lower():
+            out[agent] = error.strip()[:120]
+    for agent, entry in result.items():
+        if agent == "rateLimits" or not isinstance(entry, dict):
+            continue
+        default = entry.get("systemDefault")
+        accounts = entry.get("accounts")
+        if isinstance(default, dict) and default.get("hasAuth") is False and not accounts:
+            out.setdefault(agent, f"{agent}: no sign-in found (systemDefault.hasAuth false)")
+    return out
 
 
 def parse_rate_limits(stdout: str) -> dict | None:

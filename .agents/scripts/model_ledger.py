@@ -6,7 +6,10 @@
 
 dispatch.py appends to $(git rev-parse --git-common-dir)/aidlc-state/model_ledger.jsonl. Each line holds the ticket,
 role, agent, Orca agent and model, provider, tier, effort, start and end time, duration, outcome, dispatch exit code
-and, for audits, the implementer whose work was judged. Token or cost fields appear only when Orca's own output carried
+and, for audits, the implementer whose work was judged. A dispatch writes a line with outcome "running" the moment it
+opens the entry and a second line with the same "run" id when the outcome is known, so a dispatch killed with
+SIGKILL (which runs no exit code at all) still leaves its start behind. read() keeps the newest line per run and
+shows a "running" line whose dispatch process is gone as "killed" (or "unknown" when it ran on another machine). Token or cost fields appear only when Orca's own output carried
 them. The file is never committed and `dispatch.py --cleanup` leaves it alone, like findings.jsonl.
 
 Outcomes:
@@ -15,20 +18,27 @@ Outcomes:
   review     spec_ok | spec_needs_work | no_verdict
   any role   auth | quota (dispatch moved to another provider) | timeout | idle | stopped | no_report
              | start_failed | edited_files | interrupted | error
+             | killed (the dispatch process died before it wrote the outcome) | unknown (same, on another machine)
+             | running (still going)
 """
 import argparse
 import datetime
 import json
 import os
 import re
+import socket
 import statistics
 import sys
+import uuid
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 from aidlc_state import state_dir
 
 LEDGER = "model_ledger.jsonl"
+RUNNING = "running"
+# A "running" line older than this is a dead dispatch even if its pid was reused.
+STALE_RUNNING_S = 48 * 3600
 PASS = {"passed", "audit_passed", "spec_ok"}
 VERDICT_FAIL = {"gate_failed", "verify_failed", "audit_failed", "spec_needs_work"}
 # Keys whose numbers count as usage when Orca's JSON carries them (compared without case, _ or -).
@@ -59,19 +69,58 @@ def append(row: dict) -> None:
         os.fsync(fh.fileno())
 
 
+def pid_alive(pid) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def settle_running(row: dict, now: datetime.datetime | None = None) -> dict:
+    """A "running" line with no later line: still running, killed (process gone or too old) or unknown (other host)."""
+    if row.get("outcome") != RUNNING:
+        return row
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    try:
+        age = (now - datetime.datetime.fromisoformat(str(row.get("started")))).total_seconds()
+    except ValueError:
+        age = 0.0
+    if age > STALE_RUNNING_S:
+        return {**row, "outcome": "killed"}
+    if row.get("host") and row.get("host") != socket.gethostname():
+        return {**row, "outcome": "unknown"}
+    return row if pid_alive(row.get("pid")) else {**row, "outcome": "killed"}
+
+
 def read(path: Path | None = None) -> list[dict]:
+    """Ledger rows in start order: the newest line per run id, a dead "running" line shown as killed."""
     path = path or ledger_path()
     if not path.exists():
         return []
-    rows = []
+    rows: list[dict] = []
+    by_run: dict[str, int] = {}
     for line in path.read_text("utf-8").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and isinstance(row.get("agent"), str) and isinstance(row.get("outcome"), str):
-            rows.append(row)
-    return rows
+        if not (isinstance(row, dict) and isinstance(row.get("agent"), str) and isinstance(row.get("outcome"), str)):
+            continue
+        run = row.get("run")
+        if isinstance(run, str) and run in by_run:
+            rows[by_run[run]] = row
+            continue
+        if isinstance(run, str):
+            by_run[run] = len(rows)
+        rows.append(row)
+    return [settle_running(r) for r in rows]
 
 
 def usage_from(*raw_texts: str) -> dict:
@@ -101,9 +150,13 @@ class Entry:
     """One worker dispatch. dispatch.py opens it when it starts a worker and closes it once the outcome is known."""
 
     def __init__(self, **fields):
-        self.row = {"started": now_iso(), **fields}
+        self.row = {"started": now_iso(), "run": uuid.uuid4().hex[:12], "pid": os.getpid(), "host": socket.gethostname(), **fields}
         self.began = datetime.datetime.now(datetime.timezone.utc)
         self.closed = False
+        try:
+            append({**self.row, "outcome": RUNNING})
+        except OSError as err:
+            print(f"[Dispatch] WARNING: could not write the model ledger: {err}", file=sys.stderr)
 
     def set(self, **fields) -> None:
         self.row.update({k: v for k, v in fields.items() if v not in (None, "", {})})

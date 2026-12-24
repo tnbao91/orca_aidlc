@@ -6,9 +6,14 @@
     orca_replay.py --serve <orca args>                            # act as `orca`, answering from AIDLC_REPLAY_FILE
 
 --check re-reads every recorded orca reply with the code in this checkout (dispatch id from worker-start, worker_done
-from check, output text and credential errors from worker-read, stop reason from worker-show, rate limits from
-account list) and compares it with what dispatch derived when it ran. It also fails when a worker-start that Orca
-accepted carried no dispatch id dispatch could find. Exit 1 on any mismatch.
+and Orca's escalation from check, output text and credential errors from worker-read, stop reason from worker-show,
+rate limits from account list) and compares it with what dispatch derived when it ran. It also fails when:
+  - a worker-start that Orca accepted carried no dispatch id dispatch could find;
+  - a recorded reply to a --json call is not valid JSON (the recording is damaged, or Orca printed text);
+  - the recording has no end event (dispatch was killed with SIGKILL or crashed before it could finish);
+  - a credential error shows in a worker's output or in an Orca escalation, read with today's parsers, but dispatch
+    never reacted to it (it neither saw the error at the time nor stopped that worker).
+A run that is still going has no end event yet, so check it once it ends. Exit 1 on any problem.
 
 --serve is the fake Orca for replay tests: each command gets its recorded replies in order (the last one again
 when they run out), and a worker-start redoes what that worker did (the files an implement worker changed, the
@@ -43,17 +48,38 @@ def calls_by_key(events: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
+def _dispatch_arg(argv: list[str]) -> str:
+    return argv[argv.index("--dispatch") + 1] if "--dispatch" in argv[:-1] else ""
+
+
 def check(path: Path) -> list[str]:
     """Problems found re-reading one recording with the current parsers; [] when it replays cleanly."""
     events = orca_record.read(path)
+    try:
+        lines = Path(path).read_text("utf-8").splitlines()
+    except OSError as err:
+        return [f"cannot read the recording: {err}"]
     calls = {e["seq"]: e for e in events if e.get("type") == "call"}
     derived = {e["of"]: e for e in events if e.get("type") == "derived"}
     problems: list[str] = []
-    for seq, call in calls.items():
-        key = orca_record.command_key(call.get("argv", []))
+    broken = sum(1 for ln in lines if ln.strip() and not _parses(ln))
+    if broken:
+        problems.append(f"{broken} line(s) of the recording are not valid JSON")
+    if not any(e.get("type") == "end" for e in events):
+        problems.append("no end event: dispatch did not finish this run (killed with SIGKILL, or it crashed)")
+    # Per dispatch: the first call whose reply shows a credential error today, and whether dispatch reacted then.
+    auth_seen: dict[str, tuple[int, str]] = {}
+    reacted: set[str] = set()
+    for seq in sorted(calls):
+        call = calls[seq]
+        argv = call.get("argv", [])
+        key = orca_record.command_key(argv)
         stdout = orca_record.stdout_of(events, call)
         got = derived.get(seq, {})
         if "stdout_truncated" in call:
+            continue
+        if "--json" in argv and call.get("exit") == 0 and stdout.strip() and not _parses(stdout):
+            problems.append(f"call {seq} ({key}): its recorded reply is not valid JSON")
             continue
         if key == "orchestration worker-start" and call.get("exit") == 0:
             now = dispatch_id_from(stdout)
@@ -62,15 +88,29 @@ def check(path: Path) -> list[str]:
             elif "dispatch_id" in got and got["dispatch_id"] != now:
                 problems.append(f"call {seq}: dispatch id was {got['dispatch_id']!r}, now {now!r}")
         elif key == "orchestration check" and "worker_done" in got:
-            now = got.get("dispatch", "") in stdout if got.get("dispatch") else False
-            if now != got["worker_done"]:
-                problems.append(f"call {seq}: worker_done was {got['worker_done']}, now {now}")
+            did = got.get("dispatch", "")
+            done, escalation = worker_health.mail_for(stdout, did) if did else (False, None)
+            if done != got["worker_done"]:
+                problems.append(f"call {seq}: worker_done was {got['worker_done']}, now {done}")
+            line = worker_health.escalation_auth(escalation)
+            if line and did:
+                auth_seen.setdefault(did, (seq, line))
+            if did and got.get("escalation"):
+                reacted.add(did)
         elif key == "orchestration worker-read" and "auth_line" in got:
+            did = _dispatch_arg(argv)
             text = worker_health.output_text(stdout)
             if bool(text.strip()) != got.get("has_text"):
                 problems.append(f"call {seq}: worker output was {'' if got.get('has_text') else 'not '}found, now it is{'' if text.strip() else ' not'}")
-            if bool(worker_health.auth_error(text)) != bool(got["auth_line"]):
-                problems.append(f"call {seq}: credential error was {got['auth_line']!r}, now {worker_health.auth_error(text)!r}")
+            now = worker_health.auth_error(text)
+            if bool(now) != bool(got["auth_line"]):
+                problems.append(f"call {seq}: credential error was {got['auth_line']!r}, now {now!r}")
+            if now and did:
+                auth_seen.setdefault(did, (seq, now))
+            if got["auth_line"] and did:
+                reacted.add(did)
+        elif key == "orchestration worker-stop":
+            reacted.add(_dispatch_arg(argv))
         elif key == "orchestration worker-show" and "stop_reason" in got:
             now = worker_health.stop_reason(stdout)
             if now != got["stop_reason"]:
@@ -80,7 +120,18 @@ def check(path: Path) -> list[str]:
             now = sorted(limits) if limits else None
             if now != got["rate_limit_keys"]:
                 problems.append(f"call {seq}: rate limit providers were {got['rate_limit_keys']}, now {now}")
+    for did, (seq, line) in auth_seen.items():
+        if did not in reacted:
+            problems.append(f"dispatch {did}: a credential error shows from call {seq} ({line!r}) but dispatch never reacted to it")
     return problems
+
+
+def _parses(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
 
 
 def key_paths(node, prefix: str = "") -> dict[str, str]:

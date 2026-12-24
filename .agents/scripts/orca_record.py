@@ -50,7 +50,10 @@ SECRET_KEYS = r"(?:api[_-]?key|apikey|x-api-key|access[_-]?token|refresh[_-]?tok
 JSON_SECRET = re.compile(rf'(?i)("{SECRET_KEYS}"\s*:\s*")((?:[^"\\]|\\.)*)(")')
 # API_KEY=value, api_key: value
 TEXT_SECRET = re.compile(rf"(?i)(\b[A-Za-z_]*{SECRET_KEYS}\s*[=:]\s*)([^\s\"',;}}]{{6,}})")
-EMAIL = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+# An address: the local part starts after a space, quote, bracket or line start (never after a backslash, so the
+# "n" of an escaped "\n@pytest.mark.parametrize" in raw JSON is not taken as one) and the domain has a dot.
+EMAIL = re.compile(r"(?<![\\A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}\b")
+SECRET_KEY_NAME = re.compile(rf"(?i)^[A-Za-z_]*{SECRET_KEYS}$")
 
 
 HOME = str(Path.home())
@@ -66,6 +69,28 @@ def redact(text: str) -> str:
     text = JSON_SECRET.sub(lambda m: m.group(1) + ("[redacted]" if m.group(2) else "") + m.group(3), text)
     text = TEXT_SECRET.sub(lambda m: m.group(1) + "[redacted]", text)
     return EMAIL.sub("[email]", text)
+
+
+def _redact_tree(node, key: str = ""):
+    if isinstance(node, str):
+        return "[redacted]" if key and node and SECRET_KEY_NAME.match(key) else redact(node)
+    if isinstance(node, dict):
+        return {k: _redact_tree(v, str(k)) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_redact_tree(v) for v in node]
+    return node
+
+
+def redact_output(text: str) -> str:
+    """redact() for a command's stdout. A JSON reply is redacted value by value and written back as JSON, so the
+    recording always parses even when a value holds text that looks like a secret or an address."""
+    if not text or not text.lstrip().startswith(("{", "[")):
+        return redact(text)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return redact(text)
+    return json.dumps(_redact_tree(data), ensure_ascii=False)
 
 
 def command_key(argv: list[str]) -> str:
@@ -128,7 +153,7 @@ class Recorder:
                 event["stdout"] = redact(stdout[:4000])
                 event["stdout_truncated"] = len(stdout)
             else:
-                event["stdout"] = redact(stdout)
+                event["stdout"] = redact_output(stdout)
             self.last_stdout[key] = (digest, self.seq)
             stderr = res.stderr if isinstance(res.stderr, str) else ""
             if stderr:
