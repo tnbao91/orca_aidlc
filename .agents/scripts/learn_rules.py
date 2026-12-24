@@ -1,6 +1,6 @@
 """Lead only: list failure kinds that repeat across tickets, so the Lead can propose a rule to the user.
 
-Dispatch appends every gate, verify and audit failure it sees to $(git common dir)/aidlc-state/findings.jsonl.
+Dispatch appends every gate, verify, audit and spec review failure it sees to $(git common dir)/aidlc-state/findings.jsonl.
 This script groups them by kind, hides kinds already decided in docs/learned_rules.json, and records the
 user's decision once they have answered. It never writes a rule itself.
 """
@@ -36,6 +36,9 @@ def suggestion(kind: str) -> str:
         return ("The gate does not catch this yet. If a regex can find it, propose a banned entry in the preset's "
                 "slop_rules.json (pattern, message, paths) with one line it must flag and one it must not; "
                 "otherwise propose a Learned Rule line in docs/ARCHITECTURE.md.")
+    if kind.startswith("review:"):
+        return ("Spec reviews keep finding this in the Lead's handoffs. Fix the handoff template or the preset's "
+                "template, or add a line to AGENTS.md step 2 so the Lead gets it right before review.")
     if kind.startswith("verify:"):
         return ("The Verification Command keeps failing after the gate passed. Workers may be skipping it, or it "
                 "is flaky; add a Learned Rule or fix the command.")

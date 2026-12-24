@@ -13,7 +13,7 @@ SPEC_KEYS = (
     "COMPLEXITY", "RISK", "VISUAL_REVIEW", "MAX_NET_LINES",
     "IMPLEMENT_AGENT", "IMPLEMENT_EFFORT", "AUDIT_AGENT", "AUDIT_EFFORT", "VERIFY_CMD",
 )
-PRESET_KEYS = ("PRESET", "RENDER", "NETWORKS", "OPTIONAL", "PLATFORMS", "TESTS", "BUILD", "ASSETS", "RIVE_TICKET", "RIVE_SCENE", "RENDERER", "VIEWPORTS")
+PRESET_KEYS = ("PRESET", "RENDER", "NETWORKS", "OPTIONAL", "PLATFORMS", "TESTS", "BUILD", "ASSETS")
 ALL_TAG_KEYS = SPEC_KEYS + PRESET_KEYS
 REPORT_HEADINGS = re.compile(r"^## (IMPLEMENTATION REPORT|AUDIT VERDICT|GATE FEEDBACK|VERIFY FEEDBACK)\b", re.MULTILINE)
 
@@ -32,10 +32,6 @@ PRESET_TAG_VALUES = {
     "TESTS": _word_list("editmode", "playmode"),
     "BUILD": _word_list("none", "android", "ios"),
     "ASSETS": _word_list("none", "resources", "addressables"),
-    "RIVE_TICKET": _word_list("scene", "app"),
-    "RIVE_SCENE": re.compile(r"^[A-Za-z0-9_-]+$"),
-    "RENDERER": _word_list("canvas-lite", "canvas", "webgl2"),
-    "VIEWPORTS": re.compile(r"^\d{2,4}x\d{2,4}(?:\s*,\s*\d{2,4}x\d{2,4})*$", re.IGNORECASE),
 }
 DISPATCHER_KEYS = ("BASE_SHA", "LAST_IMPL_PROVIDER", "ATTEMPT", "FAILURES", "TIER", "STATUS")
 TAG_LINE = re.compile(rf"^\s*({'|'.join(SPEC_KEYS + DISPATCHER_KEYS)})\s*:", re.MULTILINE | re.IGNORECASE)

@@ -30,6 +30,9 @@ flowchart TD
     U[You] <-->|chat| L[Lead agent<br/>AGENTS.md]
     L -->|PRD, ARCHITECTURE, tickets| D[(docs/)]
     L -->|writes handoff spec| H[.agents/handoff_SESSION_TICKET.md]
+    L -->|dispatch.py --role review| R[Spec checks, then a reviewer<br/>from another provider]
+    R -->|SPEC NEEDS WORK, exit 8| L
+    R -->|SPEC OK, exit 0| L
     L -->|dispatch.py --role implement| DI[dispatch.py]
     DI -->|first run: freeze spec + BASE_SHA| S[(.git/aidlc-state/SESSION_TICKET.json)]
     DI -->|orca orchestration worker-start<br/>--worktree current| W[Implementer worker]
@@ -54,12 +57,13 @@ The flow, step by step:
 
 1. **Inception.** You describe a feature. The Lead asks clarifying questions, updates `docs/PRD.md` and `docs/ARCHITECTURE.md` (bumping `Version: vX.Y`), then splits the work into small, dependency-ordered tickets in `docs/BOARD.json`.
 2. **Handoff.** For each ready ticket the Lead writes `.agents/handoff_<session>_<ticket>.md` with `COMPLEXITY`, `RISK`, `VISUAL_REVIEW`, `MAX_NET_LINES`, optional agent/effort overrides, the **Allowed Files**, the steps and one or more `VERIFY_CMD:` lines.
-3. **Implement.** `dispatch.py --role implement` refuses to start a new ticket on a worktree with uncommitted changes, then freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the subscription usage Orca reports and the shared usage ledger (subscriptions first, least-used first), and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
-4. **Wait.** Dispatch waits until the worker appends `## IMPLEMENTATION REPORT` to the handoff or Orca posts `worker_done` for that dispatch. A worker that ends without a report is read with `worker-read`. A quota stop puts that provider on cooldown and falls back to the next one. Anything else, or a timeout, exits `1`, and a timed-out worker is stopped.
-5. **Gate and verification.** Dispatch re-runs `check_slop.py --require-state`, then runs the frozen `VERIFY_CMD` commands itself (no shell, with a timeout). A failure appends `## GATE FEEDBACK` or `## VERIFY FEEDBACK` to the handoff and counts as one failed attempt.
-6. **Audit.** `dispatch.py --role audit` starts an auditor from a different provider (or, when only the implementer's provider is usable, a different and preferably stronger model in it) in the same worktree, so it sees the uncommitted diff. It must append `## AUDIT VERDICT` whose first line is `AUDIT PASSED` or `AUDIT FAILED`. If the auditor changes any file, its verdict is rejected.
-7. **Escalation.** Each failed gate, verification or audit raises the next implementer one tier and its effort, and moves it to a different provider than the one that just failed, or to a different model when only that provider is left. After 3 failures the ticket is `BLOCKED` and dispatch refuses to run until the Lead passes `--reset` after asking you.
-8. **Release.** Passed tickets become `DONE`, or `PENDING_USER_REVIEW` when visual evidence needs your approval. The Lead deletes the ticket's state with `--cleanup` and commits the ticket on the batch branch. When the batch is done it opens a PR. CI checks it, and only you merge.
+3. **Spec review.** `dispatch.py --role review` first checks the spec without any model: Allowed Files parse and contain no protected path, every `VERIFY_CMD` exists and is not a no-op such as `true` or `echo`. Problems there stop it with exit `8` before any quota is spent. Otherwise it works out which agent the implement run would pick right now and starts a reviewer from a different provider (never that model), at `spec_review.tier`. The reviewer reads the handoff, the PRD and the architecture and writes `.agents/review_<session>_<ticket>.md` with `SPEC OK` or `SPEC NEEDS WORK` and numbered items (missing Allowed Files, weak verification, vague steps, budget). Dispatch records the verdict with a SHA-256 of the handoff under `aidlc-state/reviews/`, and the implement run refuses (exit `8`) a handoff whose exact text has not passed review, also on `--refresh-spec`. Review findings go to the findings ledger as `review:<kind>`, so `learn_rules.py` can show which spec mistakes repeat.
+4. **Implement.** `dispatch.py --role implement` refuses to start a new ticket on a worktree with uncommitted changes, then freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the subscription usage Orca reports and the shared usage ledger (subscriptions first, least-used first), and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
+5. **Wait.** Dispatch waits until the worker appends `## IMPLEMENTATION REPORT` to the handoff or Orca posts `worker_done` for that dispatch. A worker that ends without a report is read with `worker-read`. A quota stop puts that provider on cooldown and falls back to the next one. Anything else, or a timeout, exits `1`, and a timed-out worker is stopped.
+6. **Gate and verification.** Dispatch re-runs `check_slop.py --require-state`, then runs the frozen `VERIFY_CMD` commands itself (no shell, with a timeout). A failure appends `## GATE FEEDBACK` or `## VERIFY FEEDBACK` to the handoff and counts as one failed attempt.
+7. **Audit.** `dispatch.py --role audit` starts an auditor from a different provider (or, when only the implementer's provider is usable, a different and preferably stronger model in it) in the same worktree, so it sees the uncommitted diff. It must append `## AUDIT VERDICT` whose first line is `AUDIT PASSED` or `AUDIT FAILED`. If the auditor changes any file, its verdict is rejected.
+8. **Escalation.** Each failed gate, verification or audit raises the next implementer one tier and its effort, and moves it to a different provider than the one that just failed, or to a different model when only that provider is left. After 3 failures the ticket is `BLOCKED` and dispatch refuses to run until the Lead passes `--reset` after asking you.
+9. **Release.** Passed tickets become `DONE`, or `PENDING_USER_REVIEW` when visual evidence needs your approval. The Lead deletes the ticket's state with `--cleanup` and commits the ticket on the batch branch. When the batch is done it opens a PR. CI checks it, and only you merge.
 
 ## Requirements
 
@@ -97,6 +101,7 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 .agents/routing.json         Catalog by tier, provider switches and groups, quota cooldown, complexity map
 .agents/scripts/dispatch.py  Routing, worker start/wait, gate re-run, audit, escalation
 .agents/scripts/check_slop.py  Hard gate
+.agents/scripts/spec_lint.py   Spec checks dispatch runs before a spec review starts a model
 .agents/scripts/board.py       Status board: a local HTML page of where every ticket stands
 .agents/scripts/aidlc_state.py Frozen spec and dispatcher state helpers
 .agents/scripts/orca_usage.py  Reads subscription usage from `orca account list --json`
@@ -109,8 +114,6 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
 .agents/presets/unity-mobile/  Unity mobile preset: Unity batch-mode gate and its Editor package
 docs/presets/unity-mobile/STANDARD.md  The Unity mobile standard the preset enforces
-.agents/presets/rive-web/    Rive web preset: agent-built Rive scenes and the web app that plays them
-docs/presets/rive-web/STANDARD.md  The Rive web standard the preset enforces
 .github/workflows/ci.yml     PR checks
 public/assets/               Media assets, added by hand or by a ticket
 ```
@@ -119,6 +122,8 @@ Runtime files, all outside version control:
 
 - `.agents/handoff_<session>_<ticket>.md`: the spec plus worker reports (gitignored).
 - `.agents/evidence_<session>_<ticket>/`: screenshots and video (gitignored).
+- `.agents/review_<session>_<ticket>.md`: the latest spec review (gitignored; the gate and the clean-worktree check ignore it even where `.gitignore` does not).
+- `$(git rev-parse --git-common-dir)/aidlc-state/reviews/<session>_<ticket>.json`: the verdict, the handoff's SHA-256, the reviewer and the planned implementer.
 - `$(git rev-parse --git-common-dir)/aidlc-state/<session>_<ticket>.json`: the frozen spec, `base_sha`, `failures`, `status`, `last_impl_provider`, `last_impl_agent`, `last_impl_tier`, `history` (each start records its agent, provider and tier, and on audits and retries `same_provider`, `same_model` and the implementer it followed in `after`). While a worker runs, dispatch keeps a SHA-256 hash of this file in memory and checks it when the worker ends; see [Known limits](#known-limits) for what that does and does not stop. State lives per machine, in this clone's `.git`, and is never pushed. A `.json.sig` file or `~/.config/aidlc/state.key` left by an older version is no longer used and can be deleted.
 - `$(git rev-parse --git-dir)/aidlc-dispatch.lock`: held while a dispatch runs in this worktree; a stale lock (dead process or too old) is removed automatically.
 - `$(git rev-parse --git-common-dir)/aidlc-state/findings.jsonl`: one line per failure dispatch saw (ticket, gate/verify/audit, kind, a short example). It is kept when a ticket is cleaned up, so repeats across tickets can be counted.
@@ -132,7 +137,6 @@ A preset adds rules and a gate for one kind of work without changing the core wo
 | --- | --- | --- |
 | `playable` | HTML5 playable ads for AppLovin, Unity Ads, Liftoff, Meta, Moloco, Mintegral, Google Ads and TikTok | [README](.agents/presets/playable/README.md), [standard](docs/presets/playable/STANDARD.md) |
 | `unity-mobile` | Unity mobile games for Android and iOS (URP), gated with the real Unity Editor in batch mode | [README](.agents/presets/unity-mobile/README.md), [standard](docs/presets/unity-mobile/STANDARD.md) |
-| `rive-web` | Web apps whose Rive scenes are written by agents with the Rive CLI, gated with the CLI and headless Chromium | [README](.agents/presets/rive-web/README.md), [standard](docs/presets/rive-web/STANDARD.md) |
 
 ## Running a ticket
 
@@ -140,6 +144,7 @@ The Lead does this, following `AGENTS.md`. To run it by hand from the Lead's Orc
 
 ```bash
 git status                       # must be clean: dispatch refuses a new ticket on uncommitted changes
+python3 .agents/scripts/dispatch.py --role review    --handoff .agents/handoff_s_9f3a2c_T-01.md
 python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_s_9f3a2c_T-01.md
 python3 .agents/scripts/dispatch.py --role audit     --handoff .agents/handoff_s_9f3a2c_T-01.md
 ```
@@ -152,7 +157,8 @@ Useful flags:
 | `--effort <level>` | Use this effort; exits `1` if the model does not support it |
 | `--refresh-spec` | Re-freeze the spec after the Lead edits the handoff (for example a `## SPEC DELTA`) |
 | `--reset` | Clear the failure count and `BLOCKED` status after you decide how to continue |
-| `--cleanup` | Delete the ticket's state file once it is `DONE` (no `--role` needed) |
+| `--cleanup` | Delete the ticket's state file and review record once it is `DONE` (no `--role` needed) |
+| `--skip-review` | Freeze the spec without a passed spec review; only when you say so |
 
 A handoff needs at least one verification line. Each line is one plain command, run without a shell, in order:
 
@@ -224,22 +230,24 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 
 | Code | Role | Meaning | What the Lead does |
 | --- | --- | --- | --- |
+| 0 | review | `SPEC OK` | Run implement |
 | 0 | implement | Worker reported and the gate passed | Run the audit |
 | 0 | audit | `AUDIT PASSED` | Mark `DONE` or `PENDING_USER_REVIEW` |
-| 1 | both | Dispatch or worker error, timeout, missing report, unsupported explicit effort, uncommitted changes before a new ticket, no `VERIFY_CMD`, another dispatch running in this worktree, the only usable agent is the implementer's own model | Report to you; do not audit |
-| 2 | both | Every attempt hit quota or rate limits | Tell you which providers; do not retry right away |
+| 1 | all | Dispatch or worker error, timeout, missing report, unsupported explicit effort, uncommitted changes before a new ticket, no `VERIFY_CMD`, another dispatch running in this worktree, the only usable agent is the implementer's own model | Report to you; do not audit |
+| 2 | all | Every attempt hit quota or rate limits | Tell you which providers; do not retry right away |
 | 3 | implement | Gate or `VERIFY_CMD` failed when dispatch ran it (`## GATE FEEDBACK` / `## VERIFY FEEDBACK` appended, failure counted) | Re-run implement (it escalates) |
-| 4 | audit | The auditor changed files in the worktree | Report to you; distrust the verdict |
+| 4 | review, audit | The reviewer or auditor changed files in the worktree | Report to you; distrust the verdict |
 | 5 | audit | `AUDIT FAILED` (failure counted) | Re-run implement, then audit |
 | 6 | both | `BLOCKED` after 3 failures | Mark `BLOCKED` in `docs/BOARD.json`, ask you, then `--reset` |
-| 7 | both | `[STATE TAMPER]`: the ticket's state file changed or vanished while a worker ran, is not valid JSON, or belongs to another ticket | Stop and ask you; do not retry, `--reset` or `--cleanup` |
+| 7 | all | `[STATE TAMPER]`: the ticket's state file changed or vanished while a worker ran, is not valid JSON, or belongs to another ticket | Stop and ask you; do not retry, `--reset` or `--cleanup` |
+| 8 | review, implement | `SPEC NEEDS WORK` (from dispatch's own checks or the reviewer), or implement found no passed review for this exact handoff | Fix the handoff from `.agents/review_<session>_<ticket>.md`, review again |
 
 ## The hard gate
 
 `check_slop.py` diffs the worktree against the frozen `BASE_SHA`, covering both committed and uncommitted changes plus untracked files. It ignores the ticket's own handoff and evidence. It fails when it finds any of these:
 
 - **Setup problems:** no handoff, no Allowed Files, a bad `MAX_NET_LINES`, no base, or a base that `HEAD` does not descend from. With `--require-state` (used by dispatch), it also fails when there is no frozen spec.
-- **Protected files:** anything under `.agents/`, `.orca/`, `docs/` or `.github/`, and `.gitignore`. At any depth, also every file that Claude Code, Codex or Antigravity load as instructions (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) and anything in a `.claude/`, `.agents/` or `.agent/` folder, even when listed in Allowed Files. Tooling config (`tsconfig*`, eslint, prettier, `pyproject.toml`, `package.json`, jest/vitest/playwright config, and others) is allowed only if listed in Allowed Files.
+- **Protected files:** anything under `.agents/`, `.orca/`, `docs/` or `.github/`, and `.gitignore`. At any depth, also every file that Claude Code, Codex, Gemini CLI or Antigravity load as instructions or config (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.mcp.json`, `.geminiignore`) and anything in a `.claude/`, `.agents/`, `.agent/`, `.codex/` or `.gemini/` folder, even when listed in Allowed Files. A worker therefore cannot add an MCP server, a hook, a project config or a system prompt for the next agent that opens the repo. Tooling config (`tsconfig*`, eslint, prettier, `pyproject.toml`, `package.json`, jest/vitest/playwright config, and others) is allowed only if listed in Allowed Files.
 - **Scope:** a file outside Allowed Files. A markdown file outside Allowed Files is reported as unsolicited markdown.
 - **Banned code in added lines:** `any` and type suppressions, TODO/FIXME/XXX, `NotImplementedError` stubs, empty `catch {}`, `except: pass`, skipped tests.
 - **Security in added lines:** hardcoded keys (`sk-…`, `AKIA…`, private keys), `eval`/`exec`, `dangerouslySetInnerHTML`, `shell=True`.
@@ -306,6 +314,7 @@ It takes the first-parent commits between the base (default `origin/main`, else 
 - `quota_threshold_percent`: skip an agent whose usage is at or over this (default 90).
 - `quota_band_percent`: usage differences smaller than this step do not count, so dispatch count decides (default 10).
 - `complexity_map`: target tier and effort per complexity.
+- `spec_review`: `required_from` is the lowest `COMPLEXITY` whose implement run needs a passed review (`LOW` for every ticket, `never` to turn it off; default `never` when the key is missing), and `tier` and `effort` set the reviewer (default 3, `medium`).
 - Optional keys: `worker_timeout_minutes` (default 60), `worker_poll_seconds` (default 15), `verify_timeout_minutes` (default 20, per `VERIFY_CMD`), `orca_usage_timeout_seconds` (default 30) and `max_binary_file_kb` (default 2048, the size cap for binary files outside `public/assets/`).
 
 **`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files and runs the gate script tests. Each preset's job runs only when the PR touches that preset (`.agents/presets/<name>/` or `docs/presets/<name>/`) or anything else under `.agents/` or `.github/`, which every preset depends on; `.github/scripts/ci-changes.sh` decides, and a skipped job counts as passed. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents` and `pytest` (a run with no tests collected passes). Every step can fail the PR.
@@ -322,19 +331,20 @@ Core workflow:
 - **Two dispatches at the same moment may pick the same provider.** Neither has started a worker yet, so neither shows in the other's usage.
 - **One dispatch per worktree.** The lock stops a second dispatch in the same worktree. Concurrent Leads need their own worktrees, and their uncommitted work would still mix if they shared one.
 - **Learned rules only see what dispatch sees.** Failures a worker fixes during its own run never reach the ledger, kinds group by the gate's exact message or the auditor's own tag (an auditor that tags the same problem two ways splits it in two), and nothing checks the ledger, so a worker could add fake lines. That can only produce a proposal, which still needs your yes.
+- **The spec review is advice plus a lock, not proof.** The reviewer is a model and can miss a gap or invent one; `--skip-review` and a new review are the ways past a wrong verdict. The planned implementer is the one routing would pick at review time; by the implement run usage may have moved and another agent, possibly from the reviewer's provider, may implement. The review record in `aidlc-state/reviews/` is not hashed, so a worker running in another worktree of the same clone could write an `ok` record for a ticket that has not been frozen yet. The review flow has run only against a fake `orca`.
 - **`find_bad_ticket.py` needs one commit per ticket.** It blames a whole commit, so a ticket split over several commits is found at the commit that broke, and two tickets squashed into one commit are blamed together. It reads ticket ids only from commit messages. Commands that need services, secrets or caches only CI has will pass locally, which it reports as exit `2`.
 - **`VERIFY_CMD` runs without a shell.** Pipes, `&&`, `~` and environment-variable expansion do not work in the line itself; put them in a package script.
 
 The hard gate:
 
 - **The gate matches patterns, not meaning.** Comments and strings are blanked and lines joined before matching, so a banned call split across lines is caught, but a call built from strings at runtime (`window["ev" + "al"]`) is not. In JS a regex literal that holds a quote can confuse the scan of the rest of that file; the line-by-line scan still runs there. The auditor is the backstop.
+- **The gate cannot see files git ignores.** It lists changes with `git diff` and `git ls-files --exclude-standard`, so a file matching `.gitignore` is invisible to it. The template ignores `.env` at any depth, and Gemini CLI loads `.env` and `.gemini/.env` (which can set `GEMINI_SYSTEM_MD`, a system prompt file). A worker could write one there unseen. Antigravity, the Google agent this template uses, is not Gemini CLI, and what `dsh` reads from a repo is not documented, so neither is covered beyond the names above.
 - **Tags written after the spec are ignored, and flagged only when they look like real tags.** Dispatch saves the spec's tags in the state file, and every reader (dispatch, `check_slop.py`, the preset gates) reads that frozen copy. A tag line a worker appends, in any case, fails the gate when its value is one the tag accepts (`build: android`), so report lines such as `Tests: 5 passed` stay allowed. Without a state file, `check_slop.py` and the preset gates refuse a handoff that already holds worker output.
 
 Presets:
 
 - **Playable preset:** the runtime checks need Playwright's Chromium and WebKit on the machine that runs the gate. Each network's own test tool (Mintegral's especially) and real devices stay manual.
 - **Unity mobile preset:** the gate has run only against a fake Unity executable; `gate.py --selftest` on the Mac is its first real run. Unity 7 is still a pre-release, the gate runs on the Mac only (no CI), each new worktree re-imports `Library/` unless uwt is set up (see the preset README), even then the first open compiles every script, and the gate stops while an Editor has the same worktree open.
-- **Rive web preset:** the shape of `rive inspect --json` and `rive --once` output is not documented, so the gate reads them defensively, and its first runs with the real CLI are in CI. A scene with Luau scripts plays nothing until you publish it, so the app's browser test can only cover scenes without scripts. Publishing needs your Rive login, and on the Free plan the published file carries Rive's splash or watermark.
 
 ## Security notes
 
