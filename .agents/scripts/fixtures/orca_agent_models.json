@@ -1,0 +1,363 @@
+{
+  "id": "00000000-0000-0000-0000-000000000000",
+  "ok": true,
+  "result": [
+    {
+      "agent": "claude",
+      "origin": "probe",
+      "models": [
+        {
+          "id": "claude-opus-5-6",
+          "label": "claude-opus-5-6",
+          "isDefault": true,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            }
+          ],
+          "resolvedModel": "claude-opus-5-6"
+        },
+        {
+          "id": "claude-sonnet-5-6",
+          "label": "claude-sonnet-5-6",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            }
+          ],
+          "resolvedModel": "claude-sonnet-5-6"
+        },
+        {
+          "id": "claude-fable-5-2",
+          "label": "claude-fable-5-2",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            }
+          ],
+          "resolvedModel": "claude-fable-5-2"
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "label": "claude-haiku-5-5",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            }
+          ],
+          "resolvedModel": "claude-haiku-5-5"
+        },
+        {
+          "id": "opus",
+          "label": "opus",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            }
+          ],
+          "resolvedModel": "claude-opus-5-6"
+        },
+        {
+          "id": "claude-haiku-4-5-20251001",
+          "label": "Haiku 4.5",
+          "isDefault": false,
+          "efforts": [],
+          "effortsKnown": false
+        }
+      ],
+      "listingNamesConfiguredModel": true
+    },
+    {
+      "agent": "codex",
+      "origin": "probe",
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "label": "gpt-6.3-astra",
+          "isDefault": true,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            },
+            {
+              "value": "ultra",
+              "label": "Ultra"
+            },
+            {
+              "value": "persistent",
+              "label": "Persistent"
+            }
+          ]
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "label": "gpt-6.2-sol",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            },
+            {
+              "value": "ultra",
+              "label": "Ultra"
+            }
+          ]
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "label": "gpt-6.1-terra",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            },
+            {
+              "value": "ultra",
+              "label": "Ultra"
+            }
+          ]
+        },
+        {
+          "id": "gpt-6-luna",
+          "label": "gpt-6-luna",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            },
+            {
+              "value": "max",
+              "label": "Max"
+            }
+          ]
+        }
+      ],
+      "listingNamesConfiguredModel": true
+    },
+    {
+      "agent": "antigravity",
+      "origin": "probe",
+      "models": [
+        {
+          "id": "gemini-4-neon",
+          "label": "gemini-4-neon",
+          "isDefault": true,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            }
+          ]
+        },
+        {
+          "id": "gemini-4-carbon",
+          "label": "gemini-4-carbon",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            }
+          ]
+        },
+        {
+          "id": "gemini-helium",
+          "label": "gemini-helium",
+          "isDefault": false,
+          "efforts": [
+            {
+              "value": "low",
+              "label": "Low"
+            },
+            {
+              "value": "medium",
+              "label": "Medium"
+            },
+            {
+              "value": "high",
+              "label": "High"
+            },
+            {
+              "value": "xhigh",
+              "label": "Xhigh"
+            }
+          ]
+        }
+      ],
+      "listingNamesConfiguredModel": true
+    }
+  ]
+}
