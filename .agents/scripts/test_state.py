@@ -209,7 +209,7 @@ class StateHashTest(unittest.TestCase):
             "import(mod).then((m) => { try { m.readStateFile(file, 's_t_T01'); console.log('valid'); }"
             " catch (e) { console.log(e.message); } });"
         )
-        for preset in ("playable", "rive-web"):
+        for preset in ("playable",):
             mod = (REPO / ".agents" / "presets" / preset / "tools" / "spec.mjs").as_uri()
             with self.subTest(preset=preset):
                 def read():

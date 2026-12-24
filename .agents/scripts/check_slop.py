@@ -29,11 +29,14 @@ SECURITY_PATTERNS = [
 
 PROTECTED_ALWAYS = (".agents/", ".orca/", "docs/", ".github/")
 PROTECTED_FILES_ALWAYS = {".gitignore"}
-# Files and folders that Claude Code, Codex and Antigravity load as instructions, matched at any depth.
+# Files and folders that Claude Code, Codex, Gemini CLI and Antigravity load as instructions or config, matched at any depth.
 # https://code.claude.com/docs/en/memory
+# https://code.claude.com/docs/en/mcp
 # https://antigravity.google/docs/rules
-AGENT_INSTRUCTION_FILES = {"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"}
-AGENT_CONFIG_DIRS = {".claude", ".agents", ".agent"}
+# https://developers.openai.com/codex/config-basic
+# https://geminicli.com/docs/reference/configuration
+AGENT_INSTRUCTION_FILES = {"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", ".mcp.json", ".geminiignore"}
+AGENT_CONFIG_DIRS = {".claude", ".agents", ".agent", ".codex", ".gemini"}
 PROTECTED_CONFIG = re.compile(
     r"(^|/)(tsconfig[^/]*\.json|\.eslintrc[^/]*|eslint\.config\.[^/]+|\.prettierrc[^/]*|prettier\.config\.[^/]+"
     r"|pyproject\.toml|setup\.cfg|ruff\.toml|\.ruff\.toml|mypy\.ini|pytest\.ini|tox\.ini|\.pre-commit-config\.yaml"
@@ -127,7 +130,7 @@ def protected_violation(f: str, allowed_files: set[str], preset_protected: tuple
     if f.startswith(PROTECTED_ALWAYS) or f in PROTECTED_FILES_ALWAYS:
         return f"[PROTECTED FILE] Workers may not modify gate, orchestration, docs or CI files: '{f}'"
     if is_agent_instruction(f):
-        return f"[PROTECTED FILE] Workers may not add or change agent instruction files or agent config folders (.claude/, .agents/, .agent/), at any depth: '{f}'"
+        return f"[PROTECTED FILE] Workers may not add or change agent instruction or config files (.mcp.json, .geminiignore) or agent config folders (.claude/, .agents/, .agent/, .codex/, .gemini/), at any depth: '{f}'"
     if (PROTECTED_CONFIG.search(f) or is_preset_protected(f, preset_protected)) and f not in allowed_files:
         return f"[PROTECTED CONFIG] Tooling/config file changed without being listed in Allowed Files: '{f}'"
     return None
@@ -253,7 +256,8 @@ def main():
     except ValueError:
         rel_handoff = str(handoff_path)
     own_evidence = str(Path(rel_handoff).parent / Path(rel_handoff).stem.replace("handoff_", "evidence_"))
-    changed_files = get_changed_files(base, (rel_handoff, own_evidence))
+    own_review = str(Path(rel_handoff).parent / (Path(rel_handoff).stem.replace("handoff_", "review_", 1) + ".md"))
+    changed_files = get_changed_files(base, (rel_handoff, own_evidence, own_review))
     errors: list[str] = list(tamper)
     total_added_lines = 0
 
@@ -291,6 +295,10 @@ def main():
         reported: set[tuple[int, int]] = set()
         for line_no, content in added:
             stripped = content.strip()
+            if is_code_file and COMMENT_LINE_PATTERN.match(stripped) and not re.search(r"https?://", stripped):
+                errors.append(
+                    f"[COMMENT SLOP] {f}:{line_no} -> Code comments are banned unless linking an upstream URL | `{stripped[:80]}`"
+                )
             for idx, (regex, msg, label) in enumerate(rules):
                 if regex.search(stripped):
                     reported.add((idx, line_no))
@@ -306,11 +314,6 @@ def main():
                 where = f"{first}-{last}" if last > first else str(first)
                 errors.append(f"[{label}] {f}:{where} -> {msg} (split across lines) | Code: `{snippet[:80]}`")
 
-            if is_code_file and COMMENT_LINE_PATTERN.match(stripped):
-                if not re.search(r"https?://", stripped):
-                    errors.append(
-                        f"[COMMENT SLOP] {f}:{line_no} -> Code comments are banned unless linking an upstream URL | `{stripped[:80]}`"
-                    )
 
         if "test" in f.lower() or "spec" in f.lower():
             diff_full = subprocess.check_output(["git", "diff", base, "--", f], text=True)

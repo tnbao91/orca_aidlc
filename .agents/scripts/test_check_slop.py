@@ -73,7 +73,7 @@ class StructuralTest(unittest.TestCase):
     def test_strings_and_comments_add_no_structural_hits(self):
         repo = Repo(["src/a.js"])
         try:
-            repo.write("src/a.js", "export const help = 'window' +\n  '.open(';\n/* eval\n  (x) */\nexport const n = 1;\n")
+            repo.write("src/a.js", "export const help = 'window' +\n  '.open(';\n/* https://example.com/doc eval\n  (x) */\nexport const n = 1;\n")
             rc, out = repo.gate()
             self.assertEqual(rc, 0, out)
         finally:
@@ -119,6 +119,32 @@ class BinaryTest(unittest.TestCase):
             repo.close()
 
 
+class CommentBanTest(unittest.TestCase):
+    def run_case(self, code):
+        repo = Repo(["src/a.js"])
+        try:
+            repo.write("src/a.js", code)
+            return repo.gate()
+        finally:
+            repo.close()
+
+    def test_comment_on_any_added_line_fails(self):
+        for code in ("// note\nexport const a = 1;\n", "export const a = 1;\n// note\nexport const b = 2;\n",
+                     "export const a = 1;\n// note\n"):
+            with self.subTest(code=code):
+                rc, out = self.run_case(code)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("[COMMENT SLOP]", out)
+
+    def test_every_comment_is_reported(self):
+        rc, out = self.run_case("// one\nexport const a = 1;\n// two\nexport const b = 2;\n")
+        self.assertEqual(out.count("[COMMENT SLOP]"), 2, out)
+
+    def test_url_comment_passes(self):
+        rc, out = self.run_case("// https://example.com/spec\nexport const a = 1;\n")
+        self.assertEqual(rc, 0, out)
+
+
 class AgentInstructionTest(unittest.TestCase):
     def run_case(self, rel, expect_fail):
         repo = Repo([rel])
@@ -150,6 +176,17 @@ class AgentInstructionTest(unittest.TestCase):
         for rel in ("src/.agents/AGENTS.md", "src/.agents/GEMINI.md", "src/.agents/rules/style.md", ".agent/rules/style.md", "src/.agent/rules/style.md"):
             with self.subTest(rel=rel):
                 self.run_case(rel, True)
+
+    def test_mcp_and_other_harness_config_at_any_depth(self):
+        for rel in (".mcp.json", "src/.mcp.json", ".codex/config.toml", "src/.codex/hooks.json", ".gemini/settings.json",
+                    "src/.gemini/system.md", ".gemini/.env", ".geminiignore", "src/.geminiignore", ".gemini/commands/x.toml"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, True)
+
+    def test_similar_names_pass(self):
+        for rel in ("src/mcp.json", "src/codex/config.toml", "src/gemini/settings.json", "src/my.mcp.json"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, False)
 
     def test_other_markdown_in_allowed_files_passes(self):
         self.run_case("src/NOTES.md", False)
