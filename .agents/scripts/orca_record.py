@@ -79,7 +79,8 @@ def runs_dir() -> Path:
 
 
 def _stamp() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    """UTC time to the microsecond, so file names sort in the order runs started."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
 
 
 class Recorder:
