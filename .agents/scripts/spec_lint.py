@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 from aidlc_state import parse_spec_tag
-from check_slop import parse_spec, protected_violation
+from check_slop import is_pattern, parse_spec, protected_violation
 
 TRIVIAL_COMMANDS = {"true", ":", "echo", "printf", "exit", "false", "sleep", "cat", "ls"}
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)(/|$)|[._-](test|spec)\.[a-z0-9]+$|(^|/)test_[^/]+$", re.IGNORECASE)
@@ -29,6 +29,9 @@ def lint(text: str, root: Path | None = None) -> tuple[list[str], list[str]]:
     if not allowed:
         blocking.append("[no-allowed-files] No Allowed Files could be read from the spec; the gate refuses to run without a scope.")
     for f in sorted(allowed):
+        if is_pattern(f) and not re.sub(r"[*?/]", "", f):
+            blocking.append(f"[broad-scope] Allowed Files entry '{f}' matches every file; the gate refuses it.")
+            continue
         violation = protected_violation(f, allowed)
         if violation:
             blocking.append(f"[protected-allowed-file] '{f}' is protected; listing it in Allowed Files does not let a worker change it, so the gate will fail.")

@@ -66,11 +66,44 @@ def load_preset_rules(spec_text: str) -> tuple[dict, list[str]]:
 def is_preset_protected(f: str, preset_protected: tuple[str, ...]) -> bool:
     return any(f == p or (p.endswith("/") and f.startswith(p)) for p in preset_protected)
 
+GLOB_CHARS = ("*", "?")
+
+def is_pattern(entry: str) -> bool:
+    return entry.endswith("/") or any(c in entry for c in GLOB_CHARS)
+
+def pattern_regex(pattern: str) -> re.Pattern:
+    """`dir/` and `dir/**` match everything under dir; `**/` any folders; `*` and `?` stay inside one folder."""
+    if pattern.endswith("/"):
+        pattern += "**"
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif pattern.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif pattern[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(pattern[i])
+            i += 1
+    return re.compile(out + r"\Z")
+
+def in_scope(f: str, allowed_files: set[str]) -> bool:
+    if f in allowed_files:
+        return True
+    return any(is_pattern(a) and pattern_regex(a).match(f) for a in allowed_files)
+
 def paired_allowed(f: str, allowed_files: set[str], paired: tuple[str, ...]) -> bool:
     for suffix in paired:
         if f.endswith(suffix):
             base = f[: -len(suffix)]
-            if base in allowed_files or any(a.startswith(base + "/") for a in allowed_files):
+            if in_scope(base, allowed_files) or any(a.startswith(base + "/") for a in allowed_files):
                 return True
     return False
 
@@ -238,6 +271,8 @@ def main():
         fatal.append(f"[NO HANDOFF] Handoff file '{args.handoff}' is missing or empty.")
     if spec_text and not allowed_files:
         fatal.append("[NO SCOPE] Could not parse any Allowed Files from the handoff. Refusing to run without a scope.")
+    for entry in sorted(a for a in allowed_files if is_pattern(a) and not re.sub(r"[*?/]", "", a)):
+        fatal.append(f"[BROAD SCOPE] Allowed Files entry '{entry}' matches every file; name a folder or a file type.")
     if spec_text and max_lines <= 0:
         fatal.append("[NO BUDGET] MAX_NET_LINES must be a positive number.")
     base = resolve_base(base_arg) if base_arg else None
@@ -268,7 +303,7 @@ def main():
         violation = protected_violation(f, allowed_files, preset.get("protected", ()))
         if violation:
             errors.append(violation)
-        elif f not in allowed_files and not paired_allowed(f, allowed_files, preset.get("paired", ())):
+        elif not in_scope(f, allowed_files) and not paired_allowed(f, allowed_files, preset.get("paired", ())):
             if f.endswith(".md"):
                 errors.append(f"[UNSOLICITED MARKDOWN] Unauthorized markdown file created/modified: '{f}'")
             else:

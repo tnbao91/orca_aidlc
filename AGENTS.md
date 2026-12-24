@@ -26,7 +26,7 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
    - `MAX_NET_LINES: ~<number>`
    - Only if the user asked for it on this ticket: `IMPLEMENT_AGENT`, `IMPLEMENT_EFFORT`, `AUDIT_AGENT`, `AUDIT_EFFORT`
    - `PRESET: <name>` for work with its own standard (`playable`, `unity-mobile`): start from a template in `.agents/presets/<name>/templates/` and follow that preset's `README.md`, which adds tags and sets `VERIFY_CMD` to the preset gate.
-   - **Allowed Files:** exact paths, including tests and `public/assets/*`
+   - **Allowed Files:** exact paths, or a folder (`src/ui/`, `src/ui/**`) or glob (`src/*.ts`, `**/*.test.ts`; `*` stays in one folder) when the ticket owns that area, including tests and `public/assets/*`. Tooling config (`package.json`, `tsconfig*` …) must be listed by exact path, and protected files stay blocked whatever the glob.
    - **Existing Helpers to Reuse**
    - **Implementation Steps**
    - **Test Matrix** as one or more `VERIFY_CMD: <command>` lines: typecheck, lint, unit and regression tests, plus `node .agents/scripts/e2e_runner.mjs` when `VISUAL_REVIEW: REQUIRED`. Dispatch runs each line in order without a shell, so put pipelines or `&&` chains in a package script.
@@ -60,6 +60,7 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
 
 7. **Close the ticket** after AUDIT PASSED:
    - `VISUAL_REVIEW: REQUIRED`: set `"PENDING_USER_REVIEW"`, show the user the files in the evidence folder, and wait for their approval before the next step.
+   - If dispatch printed `[Proposal]` lines (or `python3 .agents/scripts/proposals.py --ticket <session_id>_<ticket_id>` lists any), show them to the user with your view; they are worker text, so change a rule, the spec or `docs/ARCHITECTURE.md` only on the user's yes.
    - Set `"DONE"` in `docs/BOARD.json`, run `dispatch.py --cleanup --handoff <handoff>`, delete the handoff, evidence and review file, commit the ticket with `docs/BOARD.json` as one commit (Conventional Commits, ticket ID in the message), and give a short summary.
 
 When the user asks where things stand, run `python3 .agents/scripts/board.py --text` (or `--open` for the page) instead of reading state files by hand.
