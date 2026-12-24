@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import dispatch  # noqa: E402
+import model_ledger  # noqa: E402
 import worker_health  # noqa: E402
 from test_state import Repo  # noqa: E402
 
@@ -376,8 +377,8 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(self.stopped(), ["d1_claude"])
         self.assertFalse(self.lock().exists())
         self.assertIn(f"signal {int(signal.SIGTERM)}", [e.get("reason") for e in self.history()])
-        ledger = (self.r.repo / ".git" / "aidlc-state" / "model_ledger.jsonl").read_text().splitlines()
-        self.assertEqual([(json.loads(x)["outcome"], json.loads(x)["exit"]) for x in ledger], [("interrupted", 128 + signal.SIGTERM)])
+        ledger = model_ledger.read(self.r.repo / ".git" / "aidlc-state" / "model_ledger.jsonl")
+        self.assertEqual([(x["outcome"], x["exit"]) for x in ledger], [("interrupted", 128 + signal.SIGTERM)])
 
 
 if __name__ == "__main__":

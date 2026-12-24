@@ -39,7 +39,7 @@ import orca_record
 import proposals
 import spec_lint
 import worker_health
-from orca_usage import describe, quota_for, read_rate_limits
+from orca_usage import describe, last_account_list, not_signed_in, quota_for, read_rate_limits
 
 ROUTING_FILE = Path(".agents/routing.json")
 ORCA_CONFIG_FILE = Path(".orca/config.json")
@@ -319,7 +319,7 @@ def now_iso() -> str:
 
 _warned: set[str] = set()
 _active: dict = {"dispatch": ""}
-_last_raw: dict[str, str] = {"read": "", "show": ""}
+_last_raw: dict[str, str] = {"read": "", "show": "", "escalation": ""}
 
 def ledger_outcome(outcome: str) -> None:
     """The outcome of the worker run in progress; the ledger line is written when dispatch moves on or exits."""
@@ -331,6 +331,25 @@ def close_entry(outcome: str | None = None, exit_code: int | None = None) -> Non
     entry = _active.pop("entry", None)
     if entry is not None:
         entry.close(outcome, exit_code)
+
+def signin_warning(cfg: dict, state: dict, orca_agent: str, provider: str, agent: str) -> str:
+    """Orca's word that this agent is not signed in, warned once per agent; "" when Orca says nothing.
+
+    Never blocks: an agent on an API key or a custom gateway shows as not signed in and may still run.
+    The worker watch catches a real credential failure.
+    """
+    stdout = last_account_list(float(cfg.get("orca_usage_timeout_seconds", 30)))
+    message = not_signed_in(stdout).get(orca_agent, "")
+    if not message or f"signin:{orca_agent}" in _warned:
+        return message
+    _warned.add(f"signin:{orca_agent}")
+    print(
+        f"[Dispatch] WARNING: `orca account list` says {orca_agent} is not signed in ({message}). Starting '{agent}' anyway, "
+        "since an API key or a custom gateway can still work. If its key fails, the watch stops it and dispatch moves on.",
+        file=sys.stderr,
+    )
+    record_worker_finding(state, {"event": "warning", "reason": "not-signed-in", "provider": provider, "detail": message})
+    return message
 
 def record_worker_finding(state: dict, event: dict) -> None:
     """worker:<auth|reason>:<provider> in findings.jsonl, which outlives --cleanup. Not a code rule, so no [Learn] hint."""
@@ -406,11 +425,23 @@ def orca_json(args: list[str]) -> str:
         return ""
     return res.stdout
 
-def worker_done_seen(dispatch_id: str, wait_s: float) -> bool:
-    out = orca_json(["check", "--peek", "--wait", "--types", "worker_done", "--timeout-ms", str(max(1, int(wait_s * 1000)))])
-    seen = dispatch_id in out
-    orca_record.current().derived(worker_done=seen, dispatch=dispatch_id)
-    return seen
+MAIL_TYPES = "worker_done,escalation"
+
+def check_mail(dispatch_id: str, wait_s: float) -> tuple[bool, dict | None]:
+    """(worker_done seen, Orca's escalation that the worker stopped) for this dispatch, from the Run's inbox.
+
+    --peek never consumes mail, so the Lead still gets every message.
+    """
+    out = orca_json(["check", "--peek", "--wait", "--types", MAIL_TYPES, "--timeout-ms", str(max(1, int(wait_s * 1000)))])
+    seen, escalation = worker_health.mail_for(out, dispatch_id)
+    orca_record.current().derived(
+        worker_done=seen, dispatch=dispatch_id,
+        escalation=escalation["reason"] if escalation else "",
+        escalation_auth=worker_health.escalation_auth(escalation),
+    )
+    if escalation:
+        _last_raw["escalation"] = escalation.get("text", "")
+    return seen, escalation
 
 def read_worker_output(dispatch_id: str, limit: int = 200) -> str:
     raw = orca_json(["worker-read", "--dispatch", dispatch_id, "--limit", str(limit)])
@@ -440,7 +471,11 @@ def wait_for_worker(
     handoff_path: Path, heading: str, before: int, dispatch_id: str, timeout_s: float, poll_s: float,
     watch: worker_health.WorkerWatch | None = None,
 ) -> tuple[str, str]:
-    """Outcome and detail: reported, done_no_report, timeout, auth (the failing line), stopped (Orca's reason) or idle (the output's tail)."""
+    """Outcome and detail: reported, done_no_report, timeout, auth (the failing line), stopped (Orca's reason) or idle (the output's tail).
+
+    Orca's escalation that the worker stopped ends the wait at once: auth when it names a credential failure,
+    else stopped with Orca's stopReason.
+    """
     deadline = time.monotonic() + timeout_s
     while True:
         if count_section(handoff_path, heading) > before:
@@ -450,8 +485,13 @@ def wait_for_worker(
             return "timeout", ""
         step = min(poll_s, remaining)
         started = time.monotonic()
-        if dispatch_id and worker_done_seen(dispatch_id, step):
-            return ("reported" if count_section(handoff_path, heading) > before else "done_no_report"), ""
+        if dispatch_id:
+            done, escalation = check_mail(dispatch_id, step)
+            if done:
+                return ("reported" if count_section(handoff_path, heading) > before else "done_no_report"), ""
+            if escalation and count_section(handoff_path, heading) <= before:
+                line = worker_health.escalation_auth(escalation)
+                return ("auth", line) if line else ("stopped", f"escalation {escalation['reason']}")
         if watch:
             found = watch.poll()
             if found and count_section(handoff_path, heading) <= before:
@@ -745,6 +785,9 @@ def run_with_fallback(
         elif prev:
             entry.set(after=prev.get("agent", ""))
         _active["entry"] = entry
+        warning = signin_warning(cfg, state, orca_agent, provider, agent)
+        if warning:
+            entry.set(signin_warning=warning)
         report_len = len(report.read_text("utf-8")) if report.exists() else 0
         try:
             start_res = orca_record.run(cmd)
@@ -789,7 +832,7 @@ def run_with_fallback(
         dispatch_id = dispatch_id_from(start_res.stdout)
         orca_record.current().derived(dispatch_id=dispatch_id)
         entry.set(dispatch=dispatch_id)
-        _last_raw.update(read="", show="")
+        _last_raw.update(read="", show="", escalation="")
         if not dispatch_id:
             print("[Dispatch] WARNING: no dispatch id in the worker-start receipt; waiting on the handoff only.", file=sys.stderr)
         print(f"[Dispatch] Worker started (dispatch={dispatch_id or 'unknown'}). Waiting for {heading} in {handoff_path.name}...")
@@ -831,6 +874,8 @@ def run_with_fallback(
             sys.exit(1)
         if outcome in ("done_no_report", "stopped"):
             output = worker_health.output_text(read_worker_output(dispatch_id))
+            if _last_raw["escalation"]:
+                output = f"{output}\n{_last_raw['escalation']}"
             bad_key = worker_health.auth_error(output)
             if bad_key:
                 close_entry("auth")
