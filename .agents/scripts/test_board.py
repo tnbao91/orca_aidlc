@@ -118,6 +118,22 @@ class BoardTest(unittest.TestCase):
         data = json.loads(res.stdout)
         self.assertEqual([i["id"] for i in data["columns"]["running"]], ["T-07"])
 
+    def test_undecided_proposals_need_you(self):
+        ledger = self.repo / ".git" / "aidlc-state" / "proposals.jsonl"
+        rows = [{"id": "p00000001", "ticket": "s_abc123_T-01", "role": "audit", "agent": "a", "text": "x", "at": "t"},
+                {"id": "p00000002", "ticket": "s_abc123_T-01", "role": "audit", "agent": "a", "text": "y", "at": "t"},
+                {"id": "p00000003", "ticket": "s_abc123_T-02", "role": "audit", "agent": "a", "text": "z", "at": "t"}]
+        ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (ledger.parent / "proposal_decisions.jsonl").write_text(
+            json.dumps({"id": "p00000003", "ticket": "s_abc123_T-02", "decision": "rejected", "note": "", "at": "t"}) + "\n")
+        data = json.loads(self.board("--json"))
+        ids = {k: [i["id"] for i in v] for k, v in data["columns"].items()}
+        self.assertEqual(ids["needs_you"], ["T-01", "T-04", "T-06", "T-10"])
+        self.assertEqual(ids["done"], [])
+        self.assertEqual(ids["pending"], ["T-02", "T-03"])
+        notes = {i["id"]: i["note"] for v in data["columns"].values() for i in v}
+        self.assertIn("2 worker proposal(s) wait for your decision", notes["T-01"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

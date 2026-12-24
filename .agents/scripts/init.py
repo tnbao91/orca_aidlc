@@ -3,7 +3,7 @@
     curl -fsSL https://raw.githubusercontent.com/tnbao91/orca_aidlc/main/.agents/scripts/init.py | python3 - ~/my-game
     python3 .agents/scripts/init.py ~/my-game        # the same from a clone of the template
     python3 .agents/scripts/init.py --add ~/old-app  # add the workflow to a project that already exists
-    python3 .agents/scripts/init.py --check          # inside a project: check tools, agents and models again
+    python3 .agents/scripts/init.py --check          # inside a project: check tools, agents, models and the git remote again
 
 A new project gets the template's files (no template history), a git repository with one commit,
 .agents/template.json (so upgrade.py can merge later template versions), and a check of git, gh, Python and
@@ -241,6 +241,17 @@ def check_tools(rep: Report, root: Path) -> None:
         rep.info("node is not installed; only the playable preset and VISUAL_REVIEW tickets need it")
 
 
+def check_remote(rep: Report, root: Path) -> None:
+    res = run(["git", "remote"], cwd=root)
+    if res.returncode != 0:
+        rep.warn(f"could not read git remotes: {first_line(res.stderr)}")
+    elif res.stdout.strip():
+        rep.ok(f"git remote {res.stdout.split()[0]} (the Lead opens the batch PR there)")
+    else:
+        rep.warn("no git remote: the Lead opens each batch PR with `gh pr create`, which needs one. Add it before the "
+                 f"first batch: gh repo create {root.name} --private --source . --push (or git remote add origin <url>)")
+
+
 def check_agents(rep: Report, root: Path) -> dict:
     """Checks every agent routing can pick. Returns what --fix may change."""
     plan: dict = {"remove": [], "efforts": {}, "lead": None, "providers_off": []}
@@ -407,6 +418,7 @@ def main() -> None:
         if not (root / ROUTING).is_file():
             raise SystemExit(f"ERROR: {root} has no {ROUTING}; run --check inside a project made from the template.")
         rep, changes = run_checks(root, args.fix)
+        check_remote(rep, root)
         if changes:
             say("[Init] Changed: " + "; ".join(changes) + ". Review with `git diff` and commit.")
         sys.exit(1 if rep.fails else 0)

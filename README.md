@@ -105,7 +105,7 @@ The flow, step by step:
 | --- | --- |
 | `init.py ~/my-game --github` | Also creates a private GitHub repository with `gh` and pushes |
 | `init.py --add ~/my-app` | Adds the workflow to a project that already exists (clean worktree, or not yet a git repository). It never overwrites a file: your `README.md` and `LICENSE` stay, missing `.gitignore` lines are appended, and a file that exists with other content (often `AGENTS.md` or `.github/workflows/ci.yml`) keeps yours and gets the template's version next to it as `<file>.upgrade-new`. Then nothing is committed (exit `9`) until you merge those by hand |
-| `init.py --check` | Inside a project: runs the checks again, for example after installing an agent or signing in. Exits `1` on a FAIL line |
+| `init.py --check` | Inside a project: runs the checks again, for example after installing an agent or signing in, and warns when the repository has no git remote (the Lead needs one for the batch PR). Exits `1` on a FAIL line |
 | `init.py --check --fix` | Also makes the routing changes from step 4, for you to review with `git diff` and commit |
 | `--from <path or URL>`, `--ref <branch, tag or commit>` | Use another template source; a local clone works offline |
 
@@ -136,7 +136,7 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 .agents/scripts/code_scan.py   Blanks comments and strings for the gate's split-line check
 .agents/scripts/findings.py    Records each failure dispatch sees, by kind, in the findings ledger
 .agents/scripts/learn_rules.py Lead only: lists failure kinds that repeat across tickets
-.agents/scripts/proposals.py   Reads and lists worker proposals
+.agents/scripts/proposals.py   Lists worker proposals and records the user's decision on each
 .agents/scripts/init.py        Starts a project from the template in one command; --check re-checks agents and models
 .agents/scripts/upgrade.py     Brings a project's copy of the template up to a newer template version
 .agents/scripts/find_bad_ticket.py Bisects a red batch branch to the ticket commit that broke it
@@ -146,6 +146,7 @@ docs/presets/playable/STANDARD.md  The playable ads standard the preset enforces
 .agents/presets/unity-mobile/  Unity mobile preset: Unity batch-mode gate and its Editor package
 docs/presets/unity-mobile/STANDARD.md  The Unity mobile standard the preset enforces
 .github/workflows/ci.yml     PR checks
+.github/scripts/py-typecheck.sh  Runs mypy or pyright when the project configures one
 public/assets/               Media assets, added by hand or by a ticket
 ```
 
@@ -301,7 +302,7 @@ The gate gets stricter as a project goes, with you deciding each step:
 3. **Propose.** The Lead runs `python3 .agents/scripts/learn_rules.py`, which lists repeated kinds with their tickets, a few examples and where a rule could go. The Lead drafts one concrete rule per kind: a line in `docs/ARCHITECTURE.md` §4 Learned Rules (workers read it on every ticket), or a `banned` entry in the preset's `slop_rules.json` with a line it must flag and one it must not. It shows you the drafts.
 4. **Decide.** The Lead applies only what you approve, then records every answer with `learn_rules.py --decide <kind> --decision added --where <file>` or `--decision dismissed`, in `docs/learned_rules.json`, and commits. Decided kinds are not proposed again (`--all` shows them).
 
-**Worker proposals.** Workers follow the spec and the rules even when they see a better way, but they can say so: the implementer and the auditor are asked to add a `### Proposals` (or `### Đề xuất`) part with one item per idea, saying what they would change, why, and which rule or spec line stops it. Dispatch prints each as `[Proposal]`, records the count in the state history and keeps the text in `$(git rev-parse --git-common-dir)/aidlc-state/proposals.jsonl`; `python3 .agents/scripts/proposals.py [--ticket <session>_<ticket>]` lists them. The Lead shows them to you when it closes the ticket, and changes a rule or a spec only on your yes.
+**Worker proposals.** Workers follow the spec and the rules even when they see a better way, but they can say so: the implementer and the auditor are asked to add a `### Proposals` (or `### Đề xuất`) part with one item per idea, saying what they would change, why, and which rule or spec line stops it. Dispatch prints each as `[Proposal]`, records the count in the state history and keeps the text in `$(git rev-parse --git-common-dir)/aidlc-state/proposals.jsonl`; `python3 .agents/scripts/proposals.py [--ticket <session>_<ticket>]` lists the ones still waiting for your decision, each with an id (`--all` also shows decided ones). The Lead shows them to you before it sets the ticket `DONE`, changes a rule or a spec only on your yes, and records your answer with `proposals.py --decide <id> --decision accepted|rejected [--note ...]` in `aidlc-state/proposal_decisions.jsonl`. `dispatch.py --cleanup` refuses to close a ticket while any of its proposals is undecided, and `board.py` shows such a ticket under Needs you. Proposals recorded by an older dispatch get an id derived from their text, so they can be decided too.
 
 Workers cannot take part: `docs/` and `.agents/` are protected files, so a worker that edits `ARCHITECTURE.md`, `learned_rules.json` or a `slop_rules.json` fails the gate. `--min-tickets` changes the threshold and `--json` gives machine-readable output.
 
@@ -353,9 +354,10 @@ It takes the first-parent commits between the base (default `origin/main`, else 
 - `quota_band_percent`: usage differences smaller than this step do not count, so dispatch count decides (default 10).
 - `complexity_map`: target tier and effort per complexity.
 - `spec_review`: `required_from` is the lowest `COMPLEXITY` whose implement run needs a passed review (`LOW` for every ticket, `never` to turn it off; default `never` when the key is missing), and `tier` and `effort` set the reviewer (default 3, `medium`).
-- Optional keys: `worker_timeout_minutes` (default 60), `worker_poll_seconds` (default 15), `verify_timeout_minutes` (default 20, per `VERIFY_CMD`), `orca_usage_timeout_seconds` (default 30) and `max_binary_file_kb` (default 2048, the size cap for binary files outside `public/assets/`).
+- `worker_timeout_minutes`: how long dispatch waits for a worker's report before stopping it (60 in the template, and the default when the key is missing). `verify_timeout_minutes`: the limit for each `VERIFY_CMD` (20). Both must be numbers above 0, or dispatch exits `1`.
+- Optional keys: `worker_poll_seconds` (default 15), `orca_usage_timeout_seconds` (default 30) and `max_binary_file_kb` (default 2048, the size cap for binary files outside `public/assets/`).
 
-**`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff or evidence files and runs the gate script tests. Each preset's job runs only when the PR touches that preset (`.agents/presets/<name>/` or `docs/presets/<name>/`) or anything else under `.agents/` or `.github/`, which every preset depends on; `.github/scripts/ci-changes.sh` decides, and a skipped job counts as passed. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents` and `pytest` (a run with no tests collected passes). Every step can fail the PR.
+**`.github/workflows/ci.yml`:** on PRs to `main`/`master`, it rejects committed handoff, evidence or spec review files (`.agents/review_*`) and runs the gate script tests. Each preset's job runs only when the PR touches that preset (`.agents/presets/<name>/` or `docs/presets/<name>/`) or anything else under `.agents/` or `.github/`, which every preset depends on; `.github/scripts/ci-changes.sh` decides, and a skipped job counts as passed. When `package.json` exists it runs `npm ci`, typecheck, lint, tests and `npm audit --audit-level=high`. When `requirements.txt`/`pyproject.toml` exists it installs `requirements.txt` if present, then runs `ruff check . --extend-exclude .agents`, the typecheck and `pytest` (a run with no tests collected passes). The typecheck is `.github/scripts/py-typecheck.sh`: mypy when `mypy.ini`, `.mypy.ini`, `[tool.mypy]` in `pyproject.toml` or `[mypy]` in `setup.cfg` exists (`mypy` when that config sets `files`, otherwise `mypy .`), pyright when `pyrightconfig.json` or `[tool.pyright]` exists, installed with pip unless already on PATH. With neither, the step warns and passes, because CI cannot guess which code to check or how strictly; the Lead puts the config into `T-01`. Every step can fail the PR.
 
 ## Upgrading a project
 

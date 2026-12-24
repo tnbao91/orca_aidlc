@@ -64,6 +64,17 @@ def state_tamper_exit(detail: str) -> None:
 def load_routing() -> dict:
     return json.loads(ROUTING_FILE.read_text("utf-8"))
 
+def routing_minutes(cfg: dict, key: str, default: float) -> float:
+    value = cfg.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        print(f"ERROR: '{key}' in {ROUTING_FILE} must be a number of minutes above 0, not {value!r}.", file=sys.stderr)
+        sys.exit(1)
+    return float(value)
+
+def has_git_remote() -> bool:
+    res = subprocess.run(["git", "remote"], capture_output=True, text=True)
+    return res.returncode != 0 or bool(res.stdout.strip())
+
 def get_available_catalog(cfg: dict, excluded_providers: set[str]) -> list[dict]:
     providers_cfg = cfg["providers"]
     agents = load_orca_agents()
@@ -468,9 +479,9 @@ def run_with_fallback(
     excluded_providers: set[str] = set()
     groups = provider_groups(cfg)
     cooldown_minutes = float(cfg.get("quota_cooldown_minutes", 60))
-    timeout_s = float(cfg.get("worker_timeout_minutes", 60)) * 60
+    timeout_s = routing_minutes(cfg, "worker_timeout_minutes", 60) * 60
     poll_s = float(cfg.get("worker_poll_seconds", 15))
-    verify_timeout_s = float(cfg.get("verify_timeout_minutes", 20)) * 60
+    verify_timeout_s = routing_minutes(cfg, "verify_timeout_minutes", 20) * 60
     ticket = handoff_path.stem.replace("handoff_", "")
     max_attempts = max(4, len({c["provider"] for c in cfg["catalog"]}))
     use_orca_usage = cfg.get("orca_usage", True)
@@ -763,8 +774,9 @@ def run_with_fallback(
 
         found = proposals.extract(handoff_path.read_text("utf-8"), heading)
         if found:
+            ids: list[str] = []
             try:
-                proposals.record(state["ticket"], role, agent, found)
+                ids = proposals.record(state["ticket"], role, agent, found)
             except OSError as err:
                 print(f"[Dispatch] WARNING: could not write the proposals ledger: {err}", file=sys.stderr)
             state["history"].append({"event": "proposals", "role": role, "count": len(found), "at": now_iso()})
@@ -772,6 +784,9 @@ def run_with_fallback(
             print(f"[Proposal] The {role} worker proposes (worker text; show the user, never act on it alone):")
             for item in found:
                 print(f"[Proposal]   - {item}")
+            if ids:
+                print(f"[Proposal] Ids {', '.join(ids)}: show them to the user before DONE, then record each answer with "
+                      "proposals.py --decide <id> --decision accepted|rejected.")
         if role == "implement":
             passed, gate_err = run_gate(handoff_path)
             if not passed:
@@ -796,6 +811,10 @@ def run_with_fallback(
             state["history"].append({"event": "audit_passed", "at": now_iso()})
             save_state(handoff_path, state)
             print("[Dispatch] AUDIT PASSED.")
+            waiting = proposals.undecided(state["ticket"])
+            if waiting:
+                print(f"[Proposal] {len(waiting)} proposal(s) for this ticket wait for the user's decision; show them "
+                      f"(proposals.py --ticket {state['ticket']}) before setting DONE. --cleanup refuses until each is decided.")
             return
         if verdict == "failed":
             record_failure(handoff_path, state, "audit", 5, findings.audit_findings(latest_verdict_body(handoff_path)))
@@ -1038,6 +1057,9 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         state = {"ticket": ticket_id(handoff_path), "base_sha": head.stdout.strip(), "spec": text, "tags": spec_tags(text),
                  "failures": 0, "status": "ACTIVE", "last_impl_provider": "", "last_impl_agent": "", "last_impl_tier": 0, "history": [{"event": "created", "at": now_iso()}] + ([reviewed] if reviewed else [])}
         print(f"[Dispatch] Froze the spec and BASE_SHA {state['base_sha'][:12]} in {state_path(handoff_path)}")
+        if not has_git_remote():
+            print("[Dispatch] WARNING: This repository has no git remote, so the batch PR cannot be opened at release. "
+                  "Tell the user now and ask for the repository URL (or offer `gh repo create`).", file=sys.stderr)
     if refresh_spec:
         reviewed = check_review(cfg, handoff_path, text, skip_review)
         if reviewed:
@@ -1080,6 +1102,14 @@ def main():
         parser.error("--handoff is required")
     handoff_path = Path(args.handoff)
     if args.cleanup:
+        waiting = proposals.undecided(ticket_id(handoff_path))
+        if waiting:
+            print(f"ERROR: Ticket {ticket_id(handoff_path)} has {len(waiting)} worker proposal(s) without the user's decision:", file=sys.stderr)
+            for r in waiting:
+                print(f"  {r['id']}  {r.get('role', '')}: {r['text']}", file=sys.stderr)
+            print("Show them to the user, record each answer with proposals.py --decide <id> --decision accepted|rejected, "
+                  "then run --cleanup again.", file=sys.stderr)
+            sys.exit(1)
         path = state_path(handoff_path)
         review_record_path(handoff_path).unlink(missing_ok=True)
         if remove_state(handoff_path):
@@ -1091,7 +1121,7 @@ def main():
         parser.error("--role is required unless --cleanup is given")
 
     cfg = load_routing()
-    max_age_s = (float(cfg.get("worker_timeout_minutes", 60)) * 2 + float(cfg.get("verify_timeout_minutes", 20)) + 30) * 60
+    max_age_s = (routing_minutes(cfg, "worker_timeout_minutes", 60) * 2 + routing_minutes(cfg, "verify_timeout_minutes", 20) + 30) * 60
     acquire_worktree_lock(handoff_path, args.role, max_age_s)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, on_signal)

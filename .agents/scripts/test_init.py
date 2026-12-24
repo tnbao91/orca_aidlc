@@ -159,6 +159,18 @@ class InitTest(unittest.TestCase):
         self.assertEqual(self.orca_cfg()["defaultLead"], "opus")
         self.assertIn(".agents/routing.json", git(self.proj, "status", "--porcelain"))
 
+    def test_check_warns_without_remote(self):
+        self.assertEqual(self.init(str(self.proj), "--no-fix").returncode, 0)
+        res = self.init("--check", cwd=self.proj)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("warn  no git remote", res.stdout)
+        self.assertIn("gh repo create game --private --source . --push", res.stdout)
+        git(self.proj, "remote", "add", "origin", "https://example.invalid/game.git")
+        res = self.init("--check", cwd=self.proj)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("ok    git remote origin", res.stdout)
+        self.assertNotIn("no git remote", res.stdout)
+
     def test_without_orca(self):
         res = self.init(str(self.proj), orca=False)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

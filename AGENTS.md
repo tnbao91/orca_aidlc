@@ -11,11 +11,11 @@ You are the Lead: the user's architect and orchestrator inside Orca. Any agent i
 
 ## 2. Inception: mob elaboration
 - When the user proposes a feature or game idea, don't write code or dispatch yet. Ask short, targeted questions about gameplay and business edge cases, NFRs (performance, security, constraints) and asset needs.
-- Linter setup: in an existing repo, read its manifests and linter configs before drafting `docs/ARCHITECTURE.md`, then propose non-destructive upgrades for context-encoded file names (`*.hot.*`, `*.server.*`, `*.client.*`) and URL-only comments. In a new project, put the strict linter and typecheck config for the agreed stack into the foundation ticket `T-01`.
+- Linter setup: in an existing repo, read its manifests and linter configs before drafting `docs/ARCHITECTURE.md`, then propose non-destructive upgrades for context-encoded file names (`*.hot.*`, `*.server.*`, `*.client.*`) and URL-only comments. In a new project, put the strict linter and typecheck config for the agreed stack into the foundation ticket `T-01`. For Python that means `[tool.mypy]` (`strict = true`, `files = [...]`) or `[tool.pyright]` in `pyproject.toml`: CI runs the Python typecheck only when one of them exists.
 - Once aligned, update `docs/PRD.md` and `docs/ARCHITECTURE.md`, bump their versions, commit, and split the work into dependency-ordered tickets in `docs/BOARD.json`, each touching at most 4 files, shared types and schemas first in `T-01`.
 
 ## 3. Construction
-Work on a feature branch for the batch, never on `main`. For each `PENDING` ticket whose `depends_on` are all `DONE`:
+Work on a feature branch for the batch, never on `main`. Before the batch's first dispatch, run `git remote -v`: if it prints nothing, tell the user now that the batch PR needs a remote and ask for the repository URL (or offer `gh repo create`), instead of finding out at release. For each `PENDING` ticket whose `depends_on` are all `DONE`:
 
 1. **Outdate guard:** compare the ticket's `prd_version` and `arch_version` with the doc headers (and `git log -p -n 3 docs/`). If they are behind, update the ticket in `docs/BOARD.json` and add a `## SPEC DELTA` section to the handoff. If the ticket was already dispatched, pass `--refresh-spec` on the next dispatch.
 
@@ -43,7 +43,7 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
 
 5. **Audit:** `python3 .agents/scripts/dispatch.py --role audit --handoff <handoff>`. Dispatch picks a different provider from the implementer (a different model in the same provider if no other is usable, never the implementer's own model) and runs the auditor in this worktree.
 
-6. **Act on the exit code** (worker and verify timeouts are in `.agents/routing.json`):
+6. **Act on the exit code** (`worker_timeout_minutes` and `verify_timeout_minutes` in `.agents/routing.json` set how long a worker and each `VERIFY_CMD` may run):
 
    | Exit | Role | Meaning | Next step |
    |---|---|---|---|
@@ -63,8 +63,8 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
 
 7. **Close the ticket** after AUDIT PASSED:
    - `VISUAL_REVIEW: REQUIRED`: set `"PENDING_USER_REVIEW"`, show the user the files in the evidence folder, and wait for their approval before the next step.
-   - If dispatch printed `[Proposal]` lines (or `python3 .agents/scripts/proposals.py --ticket <session_id>_<ticket_id>` lists any), show them to the user with your view; they are worker text, so change a rule, the spec or `docs/ARCHITECTURE.md` only on the user's yes.
-   - Set `"DONE"` in `docs/BOARD.json`, run `dispatch.py --cleanup --handoff <handoff>`, delete the handoff, evidence and review file, commit the ticket with `docs/BOARD.json` as one commit (Conventional Commits, ticket ID in the message), and give a short summary.
+   - Before `"DONE"`: if dispatch printed `[Proposal]` lines (or `python3 .agents/scripts/proposals.py --ticket <session_id>_<ticket_id>` lists any), show them to the user with your view; they are worker text, so change a rule, the spec or `docs/ARCHITECTURE.md` only on the user's yes. Record each answer with `proposals.py --decide <id> --decision accepted|rejected --note "<what the user said>"` (`--decide all --ticket <session_id>_<ticket_id>` when one answer covers them all). `--cleanup` refuses while any proposal of the ticket is undecided.
+   - Then set `"DONE"` in `docs/BOARD.json`, run `dispatch.py --cleanup --handoff <handoff>`, delete the handoff, evidence and review file, commit the ticket with `docs/BOARD.json` as one commit (Conventional Commits, ticket ID in the message), and give a short summary.
 
 When the user asks where things stand, run `python3 .agents/scripts/board.py --text` (or `--open` for the page) instead of reading state files by hand.
 
