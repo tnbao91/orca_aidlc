@@ -17,11 +17,12 @@ import dispatch  # noqa: E402
 
 FIXTURE = json.loads((HERE / "fixtures" / "orca_account_list.json").read_text("utf-8"))
 NOW = 1_800_000_000_000  # fixed "now" in epoch ms, before the fixture's reset times
-GROUPS = [["google", "anthropic", "openai"], ["deepseek"]]
+# "metered" is a made-up pay-as-you-go provider; the template ships none, but payg routing still works.
+GROUPS = [["google", "anthropic", "openai"], ["metered"]]
 AGENTS = {
     "fable": ("claude", "claude-fable-5-2"), "opus": ("claude", "claude-opus-5-6"),
     "astra": ("codex", "gpt-6.3-astra"), "carbon": ("antigravity", "gemini-4-carbon"),
-    "deepseek-pro": ("dsh", '["deepseek-account","deepseek-v4-pro"]'),
+    "metered-pro": ("metered-cli", "metered-model"),
 }
 
 
@@ -55,7 +56,7 @@ class QuotaFor(unittest.TestCase):
     def test_unavailable_is_unknown(self):
         lim = limits()
         self.assertIsNone(orca_usage.quota_for(lim, "codex", "gpt-6.3-astra", now_ms=NOW))
-        self.assertIsNone(orca_usage.quota_for(lim, "dsh", "x", now_ms=NOW))
+        self.assertIsNone(orca_usage.quota_for(lim, "metered-cli", "x", now_ms=NOW))
         self.assertIsNone(orca_usage.quota_for(None, "claude", "x", now_ms=NOW))
 
     def test_passed_reset_counts_as_zero(self):
@@ -96,19 +97,19 @@ class Pick(unittest.TestCase):
     def test_payg_only_when_subscriptions_full(self):
         lim = limits()
         lim["claude"]["weekly"]["usedPercent"] = 95
-        cands = [item("opus", "anthropic", 2), item("carbon", "google", 2), item("deepseek-pro", "deepseek", 2)]
-        q = quotas(lim, ["opus", "carbon", "deepseek-pro"])
-        self.assertEqual(self.pick(cands, {}, q), "deepseek-pro")
+        cands = [item("opus", "anthropic", 2), item("carbon", "google", 2), item("metered-pro", "metered", 2)]
+        q = quotas(lim, ["opus", "carbon", "metered-pro"])
+        self.assertEqual(self.pick(cands, {}, q), "metered-pro")
         lim["claude"]["weekly"]["usedPercent"] = 50
-        q = quotas(lim, ["opus", "carbon", "deepseek-pro"])
+        q = quotas(lim, ["opus", "carbon", "metered-pro"])
         self.assertEqual(self.pick(cands, {}, q), "opus")
 
     def test_unknown_subscription_still_used(self):
         # codex reports "not signed in" but may run on an API key: never skipped for that.
         lim = limits()
         lim["claude"]["weekly"]["usedPercent"] = 95
-        cands = [item("opus", "anthropic", 1), item("astra", "openai", 1), item("deepseek-pro", "deepseek", 1)]
-        q = quotas(lim, ["opus", "astra", "deepseek-pro"])
+        cands = [item("opus", "anthropic", 1), item("astra", "openai", 1), item("metered-pro", "metered", 1)]
+        q = quotas(lim, ["opus", "astra", "metered-pro"])
         self.assertEqual(self.pick(cands, {}, q), "astra")
 
     def test_no_orca_data_keeps_old_rotation(self):

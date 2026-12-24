@@ -86,17 +86,7 @@
             "email": "user@example.com"
           }
         }
-      },
-      "deepseek": {
-        "provider": "deepseek",
-        "session": null,
-        "weekly": null,
-        "monthly": null,
-        "prepaidBalance": null,
-        "status": "unavailable",
-        "error": null
-      },
-      "deepseekApiKeyConfigured": false
+      }
     }
   }
 }

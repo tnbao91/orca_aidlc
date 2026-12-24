@@ -16,7 +16,6 @@ RATE_LIMIT_KEYS = {
     "claude": "claude",
     "codex": "codex",
     "antigravity": "antigravity",
-    "dsh": "deepseek",
 }
 
 # Window keys that apply to every model of a provider.
