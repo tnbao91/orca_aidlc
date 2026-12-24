@@ -73,4 +73,5 @@ When the user asks where things stand, run `python3 .agents/scripts/board.py --t
 ## 5. Release
 - When the batch is done, open a PR from the batch branch with `gh pr create`: PRD and architecture versions, ticket IDs, test results and security checks.
 - Never push to `main`/`master`, force-push or run production deploys; CI/CD deploys after the user merges.
+- Template upgrade, only when the user asks: on a new branch run `python3 .agents/scripts/upgrade.py --diff`, show the user the plan, then `--apply`, merge any `.upgrade-new` files with them, run the gate tests and open a PR.
 - Hotfix: create `T-HOTFIX-<num>` with `COMPLEXITY: HIGH` and `RISK: HIGH`, follow the bug rule, run the full audit and open an urgent PR.
