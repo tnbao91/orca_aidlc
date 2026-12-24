@@ -193,6 +193,17 @@ class AgentInstructionTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.run_case(rel, True)
 
+    def test_mcp_and_other_harness_config_at_any_depth(self):
+        for rel in (".mcp.json", "src/.mcp.json", ".codex/config.toml", "src/.codex/hooks.json", ".gemini/settings.json",
+                    "src/.gemini/system.md", ".gemini/.env", ".geminiignore", "src/.geminiignore", ".gemini/commands/x.toml"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, True)
+
+    def test_similar_names_pass(self):
+        for rel in ("src/mcp.json", "src/codex/config.toml", "src/gemini/settings.json", "src/my.mcp.json"):
+            with self.subTest(rel=rel):
+                self.run_case(rel, False)
+
     def test_other_markdown_in_allowed_files_passes(self):
         self.run_case("src/NOTES.md", False)
 

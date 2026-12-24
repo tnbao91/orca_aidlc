@@ -1,5 +1,6 @@
 .agents/handoff_*.md
 .agents/evidence_*/
+.agents/review_*.md
 .env
 __pycache__/
 node_modules/
