@@ -73,7 +73,7 @@ class StructuralTest(unittest.TestCase):
     def test_strings_and_comments_add_no_structural_hits(self):
         repo = Repo(["src/a.js"])
         try:
-            repo.write("src/a.js", "export const help = 'window' +\n  '.open(';\n/* eval\n  (x) */\nexport const n = 1;\n")
+            repo.write("src/a.js", "export const help = 'window' +\n  '.open(';\n/* https://example.com/doc eval\n  (x) */\nexport const n = 1;\n")
             rc, out = repo.gate()
             self.assertEqual(rc, 0, out)
         finally:
@@ -117,6 +117,32 @@ class BinaryTest(unittest.TestCase):
             self.assertIn("[BINARY TOO LARGE]", out)
         finally:
             repo.close()
+
+
+class CommentBanTest(unittest.TestCase):
+    def run_case(self, code):
+        repo = Repo(["src/a.js"])
+        try:
+            repo.write("src/a.js", code)
+            return repo.gate()
+        finally:
+            repo.close()
+
+    def test_comment_on_any_added_line_fails(self):
+        for code in ("// note\nexport const a = 1;\n", "export const a = 1;\n// note\nexport const b = 2;\n",
+                     "export const a = 1;\n// note\n"):
+            with self.subTest(code=code):
+                rc, out = self.run_case(code)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("[COMMENT SLOP]", out)
+
+    def test_every_comment_is_reported(self):
+        rc, out = self.run_case("// one\nexport const a = 1;\n// two\nexport const b = 2;\n")
+        self.assertEqual(out.count("[COMMENT SLOP]"), 2, out)
+
+    def test_url_comment_passes(self):
+        rc, out = self.run_case("// https://example.com/spec\nexport const a = 1;\n")
+        self.assertEqual(rc, 0, out)
 
 
 class AgentInstructionTest(unittest.TestCase):
