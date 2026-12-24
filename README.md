@@ -2,10 +2,19 @@
 
 A multi-agent development workflow that runs on [Orca](https://orca.dev). One **Lead** agent talks with you, writes specs and tickets, and never writes production code itself. Every ticket goes to an **implementer** worker and then to an **auditor** worker from a different provider. A deterministic **hard gate** (`check_slop.py`) checks the diff between them, and `dispatch.py` re-runs the gate itself after each implementer.
 
-The repository is a template: copy it into a project, then let the Lead fill in `docs/PRD.md`, `docs/ARCHITECTURE.md` and `docs/BOARD.json`.
+The repository is a template. The Lead fills in `docs/PRD.md`, `docs/ARCHITECTURE.md` and `docs/BOARD.json` for your project.
+
+## Quick start
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tnbao91/orca_aidlc/main/.agents/scripts/init.py | python3 - ~/my-game
+```
+
+Then open `~/my-game` in Orca, start a Lead session and tell it what to build. The command prints anything your machine still needs. [Setup](#setup) has the options, including adding the workflow to a project you already have.
 
 ## Contents
 
+- [Quick start](#quick-start)
 - [How it works](#how-it-works)
 - [Requirements](#requirements)
 - [Setup](#setup)
@@ -79,16 +88,28 @@ The flow, step by step:
 
 ## Setup
 
-1. Copy this template into your project, or clone it and add your code.
-2. Open the repo in Orca and start a Lead session (`.orca/config.json` sets `defaultLead`).
-3. Check that the agent ids and model ids in `.orca/config.json` exist on your machine:
-   ```bash
-   orca agent installed --json
-   orca agent models --json
-   ```
-   Each agent entry needs `orca_agent`, an exact `model` id and the `efforts` that model supports.
-4. Put API keys in `.env` (gitignored) or your shell environment. Never commit them.
-5. Protect `main` on GitHub (required PR review and the `verify` check) so nothing reaches it without you.
+`init.py` sets a project up in one command, from the one-liner in [Quick start](#quick-start) or from a clone of this repository (`python3 .agents/scripts/init.py ~/my-game`). It:
+
+1. Copies the template's files, without its git history, into a new folder (it refuses a folder that already has files), runs `git init` and makes the first commit.
+2. Records the template's source, ref and commit in `.agents/template.json`, so [`upgrade.py`](#upgrading-a-project) can merge later template versions with your edits from the first upgrade on.
+3. Checks Python 3.10+, git, `gh` (installed and signed in), node (only the playable preset and `VISUAL_REVIEW` tickets need it) and Orca.
+4. Runs `orca agent installed --json` and `orca agent models --json` in the project folder and compares them with `.orca/config.json` and `.agents/routing.json`. An agent whose Orca agent or model id this machine does not have is taken out of routing, a provider left with no agent is switched off, efforts a model does not support are dropped, and the Lead moves to an agent that can run. These changes go in a second commit. Model ids are only ever removed, never guessed; `--no-fix` skips this step.
+5. Prints the next steps, and a FAIL line for anything you must fix first.
+
+| Command | Does |
+| --- | --- |
+| `init.py ~/my-game --github` | Also creates a private GitHub repository with `gh` and pushes |
+| `init.py --add ~/my-app` | Adds the workflow to a project that already exists (clean worktree, or not yet a git repository). It never overwrites a file: your `README.md` and `LICENSE` stay, missing `.gitignore` lines are appended, and a file that exists with other content (often `AGENTS.md` or `.github/workflows/ci.yml`) keeps yours and gets the template's version next to it as `<file>.upgrade-new`. Then nothing is committed (exit `9`) until you merge those by hand |
+| `init.py --check` | Inside a project: runs the checks again, for example after installing an agent or signing in. Exits `1` on a FAIL line |
+| `init.py --check --fix` | Also makes the routing changes from step 4, for you to review with `git diff` and commit |
+| `--from <path or URL>`, `--ref <branch, tag or commit>` | Use another template source; a local clone works offline |
+
+After setup:
+
+- Put API keys in `.env` (gitignored) or your shell environment. Never commit them.
+- Protect `main` on GitHub (required PR review and the `verify` check) so nothing reaches it without you.
+
+Each agent entry in `.orca/config.json` needs `orca_agent`, an exact `model` id and the `efforts` that model supports; [Configuration](#configuration) has the details.
 
 ## Repository layout
 
@@ -110,6 +131,7 @@ docs/learned_rules.json      Your decisions on proposed rules, so they are not p
 .agents/scripts/findings.py    Records each failure dispatch sees, by kind, in the findings ledger
 .agents/scripts/learn_rules.py Lead only: lists failure kinds that repeat across tickets
 .agents/scripts/proposals.py   Reads and lists worker proposals
+.agents/scripts/init.py        Starts a project from the template in one command; --check re-checks agents and models
 .agents/scripts/upgrade.py     Brings a project's copy of the template up to a newer template version
 .agents/scripts/find_bad_ticket.py Bisects a red batch branch to the ticket commit that broke it
 .agents/scripts/e2e_runner.mjs Playwright run that records screenshots and video
@@ -360,7 +382,7 @@ Core workflow:
 - **Proposals are worker text.** They can argue for dropping a rule a worker found inconvenient, and nothing checks `proposals.jsonl`, so a worker could add lines to it. They only reach you through the Lead.
 - **Learned rules only see what dispatch sees.** Failures a worker fixes during its own run never reach the ledger, kinds group by the gate's exact message or the auditor's own tag (an auditor that tags the same problem two ways splits it in two), and nothing checks the ledger, so a worker could add fake lines. That can only produce a proposal, which still needs your yes.
 - **The spec review is advice plus a lock, not proof.** The reviewer is a model and can miss a gap or invent one; `--skip-review` and a new review are the ways past a wrong verdict. The planned implementer is the one routing would pick at review time; by the implement run usage may have moved and another agent, possibly from the reviewer's provider, may implement. The review record in `aidlc-state/reviews/` is not hashed, so a worker running in another worktree of the same clone could write an `ok` record for a ticket that has not been frozen yet. The review flow has run only against a fake `orca`.
-- **The first upgrade cannot merge.** Before `.agents/template.json` exists there is no recorded base, so every template file you edited becomes a conflict with an `.upgrade-new` file to merge by hand. Key-only merging of `routing.json` and `.orca/config.json` never changes a value, so a value the template changed on purpose (a new model id, a renamed agent) reaches you only if you copy it; a nested key new in the template is not added either. Your `README.md` stays yours, so template documentation changes do not reach it.
+- **A project copied by hand cannot merge on its first upgrade.** `init.py` writes `.agents/template.json`; a project made before it, or copied by hand, has no recorded base, so every template file you edited becomes a conflict with an `.upgrade-new` file to merge by hand. Key-only merging of `routing.json` and `.orca/config.json` never changes a value, so a value the template changed on purpose (a new model id, a renamed agent) reaches you only if you copy it; a nested key new in the template is not added either. Your `README.md` stays yours, so template documentation changes do not reach it.
 - **`find_bad_ticket.py` needs one commit per ticket.** It blames a whole commit, so a ticket split over several commits is found at the commit that broke, and two tickets squashed into one commit are blamed together. It reads ticket ids only from commit messages. Commands that need services, secrets or caches only CI has will pass locally, which it reports as exit `2`.
 - **`VERIFY_CMD` runs without a shell.** Pipes, `&&`, `~` and environment-variable expansion do not work in the line itself; put them in a package script.
 
