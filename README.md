@@ -71,7 +71,7 @@ The flow, step by step:
 | Tool | Used for |
 | --- | --- |
 | [Orca](https://orca.dev) CLI and runtime, with `orca orchestration` | Starting, waiting on, reading and stopping workers |
-| Agent CLIs known to Orca: `claude`, `codex`, `antigravity` (`agy`), `dsh` | The workers; check with `orca agent installed --json` |
+| Agent CLIs known to Orca: `claude`, `codex`, `antigravity` (`agy`) | The workers; check with `orca agent installed --json` |
 | Git | Diffs, `BASE_SHA`, the state directory |
 | Python 3.10+ | `dispatch.py`, `check_slop.py`, `aidlc_state.py` (standard library only) |
 | Node.js and `playwright` | `e2e_runner.mjs`, for `VISUAL_REVIEW: REQUIRED` tickets |
@@ -198,27 +198,27 @@ Tickets that only exist as state files (another Lead's batch branch) still show,
 
 Agents by tier (1 is strongest), with the model ids from `.orca/config.json`:
 
-| Tier | Anthropic (`claude`) | OpenAI (`codex`) | Google (`antigravity`) | DeepSeek (`dsh`) |
-| --- | --- | --- | --- | --- |
-| 1 | fable `claude-fable-5-2` | astra `gpt-6.3-astra` | carbon `gemini-4-carbon` | |
-| 2 | opus `claude-opus-5-6` | sol `gpt-6.2-sol` | neon `gemini-4-neon` | deepseek-pro `["deepseek-account","deepseek-v4-pro"]` |
-| 3 | sonnet `claude-sonnet-5-6` | terra `gpt-6.1-terra` | | |
-| 4 | haiku `claude-haiku-5-5` | luna `gpt-6-luna` | helium `gemini-helium` | deepseek-flash `["deepseek-account","deepseek-flash"]` |
+| Tier | Anthropic (`claude`) | OpenAI (`codex`) | Google (`antigravity`) |
+| --- | --- | --- | --- |
+| 1 | fable `claude-fable-5-2` | astra `gpt-6.3-astra` | carbon `gemini-4-carbon` |
+| 2 | opus `claude-opus-5-6` | sol `gpt-6.2-sol` | neon `gemini-4-neon` |
+| 3 | sonnet `claude-sonnet-5-6` | terra `gpt-6.1-terra` | |
+| 4 | haiku `claude-haiku-5-5` | luna `gpt-6-luna` | helium `gemini-helium` |
 
 How dispatch picks:
 
 - **Target tier:** `complexity_map` gives the tier and effort (LOW 4/low, MEDIUM 3/medium, HIGH 2/high, CRITICAL 1/high). Each earlier failure moves the tier up by one (minimum 1) and raises effort from low to medium, or otherwise to high.
-- **Subscriptions first:** the providers in `provider_groups.subscription` (`google`, `anthropic`, `openai`) are always tried before `provider_groups.payg` (`deepseek`). DeepSeek is used only when no subscription provider can take the job.
+- **Subscriptions first:** the providers in `provider_groups.subscription` (`google`, `anthropic`, `openai`) are always tried before `provider_groups.payg`, which is empty in this template. A pay-as-you-go provider you add there is used only when no subscription provider can take the job.
 - **Usage from Orca:** before each pick, dispatch reads `orca account list --json`, the same data as Orca's Usage panel. For each agent it takes the most used window that applies to it (5-hour session, weekly, Fable weekly for fable; for Antigravity the bucket of the model's family, so a Gemini model reads the Gemini bucket and a Claude or GPT model the other one). A window whose reset time has passed counts as 0 %.
-- **Near the limit:** an agent at or over `quota_threshold_percent` (default 90) is skipped like a cooling provider, so the next subscription takes the job, and DeepSeek only when every subscription is near its limit or cooling.
+- **Near the limit:** an agent at or over `quota_threshold_percent` (default 90) is skipped like a cooling provider, so the next subscription takes the job, and a `payg` provider only when every subscription is near its limit or cooling.
 - **Rotation:** among the agents left at the chosen tier, dispatch picks the lowest usage in steps of `quota_band_percent` (default 10), then the fewest dispatches in `usage.json`, then the one used longest ago, so usage goes down evenly across your subscriptions instead of one provider taking everything.
-- **No usage data:** an agent Orca shows no usage for (not signed in to Orca, API-key billing such as `dsh`, an unknown model family) is never skipped for that. It sits at the average usage of the others at its tier, so rotation by dispatch count decides. When Orca cannot be read at all, dispatch rotates by dispatch count as before and says so.
-- **Missing tier:** if no usable agent in the group sits at the target tier, the nearest weaker tier is used first, then a stronger one. A subscription agent at another tier still beats DeepSeek.
+- **No usage data:** an agent Orca shows no usage for (not signed in to Orca, API-key billing, an unknown model family) is never skipped for that. It sits at the average usage of the others at its tier, so rotation by dispatch count decides. When Orca cannot be read at all, dispatch rotates by dispatch count as before and says so.
+- **Missing tier:** if no usable agent in the group sits at the target tier, the nearest weaker tier is used first, then a stronger one. A subscription agent at another tier still beats a `payg` one.
 - **Retries:** after a failed attempt, the next implementer avoids the provider that just failed whenever another one can take the job, so a CRITICAL ticket moves from carbon to astra to fable instead of retrying the same model.
 - **Only one provider left:** when no other provider can take an audit or a retry, dispatch stays in the implementer's provider but never uses the implementer's own model (or another agent entry that launches the same Orca agent and model). It prefers a model stronger than the implementer's tier, closest to the target tier, so a sonnet implementer is audited by opus. A model near its limit is still skipped first, even if that means a weaker one. Dispatch prints a warning and records `"same_provider": true` in the state's history. If the implementer's own model is the only one left, dispatch exits `1` instead of letting it check itself (`2` if other providers dropped out on quota during that run). For a retry the Lead can still pass `--agent` to retry with the same model on purpose; an audit never accepts the implementer's model, even through `--agent` or `AUDIT_AGENT`.
 - **Quota cooldown:** a quota or rate-limit failure marks that provider for `quota_cooldown_minutes` (default 60) and dispatch retries with the next provider, up to one attempt per provider. Later tickets skip a cooling provider. If every provider is cooling down, dispatch tries them anyway and warns.
 - **Audit:** RISK HIGH targets tier 1, otherwise tier 2, with effort high or medium, using the same subscription-first rotation, never the implementer's provider while another one is usable, and never the implementer's model.
-- **Effort fitting:** a routed effort the model lacks moves to the nearest supported level (for example `medium` becomes `high` on `dsh`). An explicit one exits `1`.
+- **Effort fitting:** a routed effort the model lacks moves to the nearest supported level (for example `xhigh` becomes `high` on `carbon`). An explicit one exits `1`.
 
 Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and audited:
 
@@ -227,7 +227,7 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 | LOW 1, 2, 3 | helium, luna, haiku | opus, neon, sol |
 | LOW 4 to 9 | same cycle | same cycle |
 | MEDIUM 1 to 6 | sonnet, terra, terra, sonnet, sonnet, terra | neon, opus, neon, sol, neon, neon |
-| Total dispatches | google 10, anthropic 10, openai 10, deepseek 0 | |
+| Total dispatches | google 10, anthropic 10, openai 10 | |
 
 ## Exit codes
 
@@ -351,7 +351,7 @@ Core workflow:
 
 - **The state file is checked by a hash, not hidden.** Dispatch hashes a ticket's state file right after its last write before a worker starts, keeps the hash only in memory, and compares it when the worker ends; any change, including deleting the file, stops with exit `7`. Dispatch, `check_slop.py` and the preset gates also refuse a state file that is not valid JSON or whose `ticket` is not its own (`[STATE TAMPER]`), which catches another ticket's state copied over this one. What is left open: a worker can edit the state file of another ticket that is not running at that moment, because dispatch hashes only its own ticket's file. A background process a worker leaves behind can edit any state file between dispatch runs, and nothing notices a sensible-looking edit then, because no copy of the hash survives the run. Workers run as your OS user, so only running them as a separate user would close this, and Orca starts workers as you today. State lives per machine in this clone's `.git`, so another machine or a fresh clone starts with none. The usage ledger `usage.json` is not checked either, so a worker could still skew provider rotation.
 - **The dispatch id key is unverified.** Dispatch reads it as `dispatchId`/`dispatch_id` from `worker-start --json`, which has not been confirmed on a real run yet. Without it, dispatch still works by waiting for the handoff section, but it cannot detect `worker_done` or stop a timed-out worker.
-- **Usage covers only what Orca reports.** Codex shows no usage until it is signed in through Orca, and DeepSeek never does, so those rotate by dispatch count. Orca's figures can lag a few minutes, and the `orca account list --json` shape is not documented; dispatch reads it defensively and falls back when a field is missing.
+- **Usage covers only what Orca reports.** Codex shows no usage until it is signed in through Orca, so it rotates by dispatch count until then. Orca's figures can lag a few minutes, and the `orca account list --json` shape is not documented; dispatch reads it defensively and falls back when a field is missing.
 - **A stop mid-run is still a text match.** When a worker hits its limit during a run, dispatch notices it only when Orca's start error or the worker's output contains one of a few words ("quota", "rate limit", "usage limit", "429", "capacity"). A stop worded differently counts as an error (exit `1`), and a worker that ends without its report while its output merely mentions one of those words is treated as a quota stop.
 - **One provider left means a weaker check.** When only the implementer's provider is usable, a different model from the same company audits or retries. It shares more blind spots with the implementer than another provider's model would, and if the implementer used the strongest model there, the auditor is weaker. The history's `same_provider` flag shows which tickets were checked this way. Older state files without `last_impl_agent` fall back to the last implement start in their history.
 - **Two dispatches at the same moment may pick the same provider.** Neither has started a worker yet, so neither shows in the other's usage.
@@ -367,7 +367,7 @@ Core workflow:
 The hard gate:
 
 - **The gate matches patterns, not meaning.** Comments and strings are blanked and lines joined before matching, so a banned call split across lines is caught, but a call built from strings at runtime (`window["ev" + "al"]`) is not. In JS a regex literal that holds a quote can confuse the scan of the rest of that file; the line-by-line scan still runs there. The auditor is the backstop.
-- **The gate cannot see files git ignores.** It lists changes with `git diff` and `git ls-files --exclude-standard`, so a file matching `.gitignore` is invisible to it. The template ignores `.env` at any depth, and Gemini CLI loads `.env` and `.gemini/.env` (which can set `GEMINI_SYSTEM_MD`, a system prompt file). A worker could write one there unseen. Antigravity, the Google agent this template uses, is not Gemini CLI, and what `dsh` reads from a repo is not documented, so neither is covered beyond the names above.
+- **The gate cannot see files git ignores.** It lists changes with `git diff` and `git ls-files --exclude-standard`, so a file matching `.gitignore` is invisible to it. The template ignores `.env` at any depth, and Gemini CLI loads `.env` and `.gemini/.env` (which can set `GEMINI_SYSTEM_MD`, a system prompt file). A worker could write one there unseen. Antigravity, the Google agent this template uses, is not Gemini CLI, so it is not covered beyond the names above.
 - **Tags written after the spec are ignored, and flagged only when they look like real tags.** Dispatch saves the spec's tags in the state file, and every reader (dispatch, `check_slop.py`, the preset gates) reads that frozen copy. A tag line a worker appends, in any case, fails the gate when its value is one the tag accepts (`build: android`), so report lines such as `Tests: 5 passed` stay allowed. Without a state file, `check_slop.py` and the preset gates refuse a handoff that already holds worker output.
 
 Presets:

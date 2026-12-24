@@ -2,8 +2,7 @@
   "providers": {
     "google": true,
     "anthropic": true,
-    "openai": true,
-    "deepseek": true
+    "openai": true
   },
   "catalog": [
     {
@@ -37,11 +36,6 @@
       "tier": 2
     },
     {
-      "agent": "deepseek-pro",
-      "provider": "deepseek",
-      "tier": 2
-    },
-    {
       "agent": "sonnet",
       "provider": "anthropic",
       "tier": 3
@@ -65,11 +59,6 @@
       "agent": "helium",
       "provider": "google",
       "tier": 4
-    },
-    {
-      "agent": "deepseek-flash",
-      "provider": "deepseek",
-      "tier": 4
     }
   ],
   "provider_groups": {
@@ -78,9 +67,7 @@
       "anthropic",
       "openai"
     ],
-    "payg": [
-      "deepseek"
-    ]
+    "payg": []
   },
   "quota_cooldown_minutes": 60,
   "complexity_map": {
