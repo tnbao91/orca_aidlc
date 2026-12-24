@@ -57,6 +57,9 @@ Work on a feature branch for the batch, never on `main`. For each `PENDING` tick
    | `6` | both | BLOCKED after 3 failed attempts | mark `"BLOCKED"` in `docs/BOARD.json` and ask the user; pass `--reset` once they decide |
    | `7` | all | `[STATE TAMPER]`: the ticket's state file changed while a worker ran, or is not this ticket's | stop and ask the user; don't retry, `--reset` or `--cleanup` |
    | `8` | review, implement | spec not ready: `SPEC NEEDS WORK`, or this version of the handoff was not reviewed | fix the handoff from the review file, then review again |
+   | `9` | all | a provider's credentials failed (expired or invalid key, signed out) and no other usable provider was left | tell the user which provider and the fix dispatch printed; once they say it is fixed, run `dispatch.py --clear-cooldown <provider>` and dispatch again |
+
+   While it waits, dispatch stops a worker that is stuck on a credential error, that Orca reports as stopped on an error, or that prints nothing new for `worker_idle_minutes`, and a credential failure moves the ticket to another provider by itself. Never treat such a stop as a pass or count it as a failed attempt; the reason is in the dispatch output and the ticket's history.
 
 7. **Close the ticket** after AUDIT PASSED:
    - `VISUAL_REVIEW: REQUIRED`: set `"PENDING_USER_REVIEW"`, show the user the files in the evidence folder, and wait for their approval before the next step.

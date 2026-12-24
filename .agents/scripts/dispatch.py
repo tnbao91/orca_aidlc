@@ -6,15 +6,19 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 from aidlc_state import (
     MAX_FAILURES,
     StateTamper,
+    clear_cooldown,
+    mark_auth,
     load_state,
     mark_quota,
     parse_spec_tag,
@@ -32,6 +36,7 @@ from aidlc_state import (
 import findings
 import proposals
 import spec_lint
+import worker_health
 from orca_usage import describe, quota_for, read_rate_limits
 
 ROUTING_FILE = Path(".agents/routing.json")
@@ -40,6 +45,12 @@ EFFORT_ORDER = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 QUOTA_TOKENS = ("quota", "rate limit", "rate_limit", "usage limit", "429", "capacity")
 EXIT_STATE_TAMPER = 7
 EXIT_SPEC_NOT_READY = 8
+EXIT_AUTH = 9
+CREDENTIAL_HINTS = {
+    "openai": "renew the OpenAI API key or run `codex login` again, wherever Orca's codex agent reads it",
+    "anthropic": "run `claude` and /login again, or renew the Anthropic API key",
+    "google": "sign in to Antigravity / Gemini again, or renew the Gemini API key",
+}
 COMPLEXITY_ORDER = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 REVIEW_HEADING = "## SPEC REVIEW"
 
@@ -79,9 +90,13 @@ def provider_groups(cfg: dict) -> list[list[str]]:
     others = sorted({c["provider"] for c in cfg["catalog"]} - known)
     return ordered + ([others] if others else [])
 
-def cooling_down(usage: dict, provider: str) -> bool:
-    until = usage.get(provider, {}).get("quota_until")
-    return bool(until) and until > utc_now().isoformat(timespec="seconds")
+COOLDOWN_PASSES = (("quota_until", "auth_until"), ("auth_until",), ())
+
+def cooling_down(usage: dict, provider: str, keys: tuple[str, ...] = ("quota_until", "auth_until")) -> bool:
+    """keys picks which cooldowns count: a provider whose key just failed is the last one tried anyway."""
+    now = utc_now().isoformat(timespec="seconds")
+    entry = usage.get(provider, {})
+    return any(bool(entry.get(key)) and entry[key] > now for key in keys)
 
 def agent_quotas(candidates: list[dict], limits: dict | None) -> dict:
     """Orca usage per catalog agent; an agent maps to None when Orca has no data for it."""
@@ -141,17 +156,19 @@ def pick_best_candidate(
 
         return min(tier_pool, key=score)
 
-    for respect_cooldown in (True, False):
+    for keys in COOLDOWN_PASSES:
+        respect_cooldown = keys == COOLDOWN_PASSES[0]
         for group in groups:
             pool = [
                 c for c in candidates
                 if c["provider"] in group and c["provider"] != exclude_provider
-                and not (respect_cooldown and (cooling_down(usage, c["provider"]) or quota_full(quotas, c, threshold)))
+                and not cooling_down(usage, c["provider"], keys)
+                and not (respect_cooldown and quota_full(quotas, c, threshold))
             ]
             if pool:
                 if not respect_cooldown and "cooldown" not in _warned:
                     _warned.add("cooldown")
-                    print("[Dispatch] WARNING: every usable provider is cooling down after a quota hit or is near its usage limit; trying anyway.", file=sys.stderr)
+                    print("[Dispatch] WARNING: every usable provider is cooling down after a quota or credential failure, or is near its usage limit; trying anyway.", file=sys.stderr)
                 return choose(pool)
 
     # No other provider can take the job: stay in the same provider, but never on
@@ -160,16 +177,18 @@ def pick_best_candidate(
     excluded = exclude_agents or set()
     rest = [c for c in candidates if c["agent"] not in excluded]
     stronger = [c for c in rest if stronger_than is not None and c["tier"] < stronger_than]
-    for respect_cooldown in (True, False):
+    for keys in COOLDOWN_PASSES:
+        respect_cooldown = keys == COOLDOWN_PASSES[0]
         for pool in (stronger, rest):
             fresh = [
                 c for c in pool
-                if not (respect_cooldown and (cooling_down(usage, c["provider"]) or quota_full(quotas, c, threshold)))
+                if not cooling_down(usage, c["provider"], keys)
+                and not (respect_cooldown and quota_full(quotas, c, threshold))
             ]
             if fresh:
                 if not respect_cooldown and "cooldown" not in _warned:
                     _warned.add("cooldown")
-                    print("[Dispatch] WARNING: every usable model is cooling down after a quota hit or is near its usage limit; trying anyway.", file=sys.stderr)
+                    print("[Dispatch] WARNING: every usable model is cooling down after a quota or credential failure, or is near its usage limit; trying anyway.", file=sys.stderr)
                 return choose(fresh)
     return None
 
@@ -195,18 +214,35 @@ def last_implementer(state: dict) -> dict:
     provider = state.get("last_impl_provider", "")
     return {"provider": provider, "agent": "", "tier": None} if provider else {}
 
-def no_other_model_exit(role: str, prev: dict, quota_hit: bool) -> None:
+def dropped_exit(message: str, auth_failed: dict[str, str], quota_failed: set[str]) -> None:
+    """Exit after providers dropped out of this run: 9 when any had a credential failure, 2 for quota only, else 1."""
+    print(f"ERROR: {message}", file=sys.stderr)
+    if quota_failed:
+        print(f"[Dispatch] Out on quota or rate limits this run: {', '.join(sorted(quota_failed))}.", file=sys.stderr)
+    if auth_failed:
+        print("[Dispatch] Credentials failed this run. The user has to fix them; retrying will fail the same way:", file=sys.stderr)
+        for provider, detail in auth_failed.items():
+            hint = CREDENTIAL_HINTS.get(provider, "renew the key or sign in again in that provider's CLI")
+            print(f"[Dispatch]   - {provider}: {detail}\n[Dispatch]     Fix: {hint}.", file=sys.stderr)
+        print(
+            "[Dispatch] After the fix, run `python3 .agents/scripts/dispatch.py --clear-cooldown <provider>` so routing uses it again "
+            "right away, then dispatch again.",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_AUTH)
+    sys.exit(2 if quota_failed else 1)
+
+def no_other_model_exit(role: str, prev: dict, auth_failed: dict[str, str], quota_failed: set[str]) -> None:
     if role == "audit":
         hint = "A model never audits its own work."
     else:
         hint = "A retry never goes back to the model that just failed; pass --agent to retry with it on purpose."
-    print(
-        f"ERROR: No {'auditor' if role == 'audit' else 'implementer'} can run: the only usable agent is the implementer's own model "
+    dropped_exit(
+        f"No {'auditor' if role == 'audit' else 'implementer'} can run: the only usable agent is the implementer's own model "
         f"'{prev.get('agent')}' ({prev.get('provider')}). {hint} Enable another provider or model in .agents/routing.json, "
         "or wait for a quota to reset.",
-        file=sys.stderr,
+        auth_failed, quota_failed,
     )
-    sys.exit(2 if quota_hit else 1)
 
 def run_gate(handoff_path: Path) -> tuple[bool, str]:
     res = subprocess.run(
@@ -269,6 +305,37 @@ def now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 _warned: set[str] = set()
+_active: dict = {"dispatch": ""}
+
+def record_worker_finding(state: dict, event: dict) -> None:
+    """worker:<auth|reason>:<provider> in findings.jsonl, which outlives --cleanup. Not a code rule, so no [Learn] hint."""
+    label = "auth" if event.get("event") == "auth_error" else str(event.get("reason", "stopped"))
+    kind = ":".join(findings.kebab(part) for part in ("worker", label, str(event.get("provider", ""))) if part)
+    try:
+        findings.record(state["ticket"], "worker", state.get("failures", 0), [(kind, findings.clip(str(event.get("detail", ""))))])
+    except OSError as err:
+        print(f"[Dispatch] WARNING: could not write the findings ledger: {err}", file=sys.stderr)
+
+def on_signal(signum: int, _frame) -> None:
+    """Killed by the Lead or Ctrl-C: stop the running worker, note it in the state, and exit so the lock is released."""
+    dispatch_id = _active.get("dispatch", "")
+    stopped = stop_worker(dispatch_id) if dispatch_id else False
+    state = _active.get("state")
+    if dispatch_id and state is not None:
+        event = {"event": "worker_stopped", "reason": f"signal {signum}", "role": _active.get("role"),
+                 "agent": _active.get("agent", ""), "provider": _active.get("provider", ""), "stopped": stopped}
+        state["history"].append({**event, "at": now_iso()})
+        try:
+            save_state(_active["handoff"], state)
+        except OSError:
+            pass
+        record_worker_finding(state, event)
+    print(
+        f"[Dispatch] Interrupted (signal {signum})."
+        + (f" Worker {dispatch_id} {'stopped' if stopped else 'may still run: orca orchestration worker-stop --dispatch ' + dispatch_id}." if dispatch_id else ""),
+        file=sys.stderr,
+    )
+    sys.exit(128 + signum)
 
 def load_orca_agents() -> dict:
     return json.loads(ORCA_CONFIG_FILE.read_text("utf-8"))["orchestration"]["agents"]
@@ -314,18 +381,44 @@ def worker_done_seen(dispatch_id: str, wait_s: float) -> bool:
     out = orca_json(["check", "--peek", "--wait", "--types", "worker_done", "--timeout-ms", str(max(1, int(wait_s * 1000)))])
     return dispatch_id in out
 
-def wait_for_worker(handoff_path: Path, heading: str, before: int, dispatch_id: str, timeout_s: float, poll_s: float) -> str:
+def read_worker_output(dispatch_id: str, limit: int = 200) -> str:
+    return orca_json(["worker-read", "--dispatch", dispatch_id, "--limit", str(limit)])
+
+def show_worker(dispatch_id: str) -> str:
+    return orca_json(["worker-show", "--dispatch", dispatch_id])
+
+def stop_worker(dispatch_id: str) -> bool:
+    if not dispatch_id:
+        return False
+    try:
+        res = subprocess.run(
+            ["orca", "orchestration", "worker-stop", "--dispatch", dispatch_id, "--json"],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return res.returncode == 0
+
+def wait_for_worker(
+    handoff_path: Path, heading: str, before: int, dispatch_id: str, timeout_s: float, poll_s: float,
+    watch: worker_health.WorkerWatch | None = None,
+) -> tuple[str, str]:
+    """Outcome and detail: reported, done_no_report, timeout, auth (the failing line), stopped (Orca's reason) or idle (the output's tail)."""
     deadline = time.monotonic() + timeout_s
     while True:
         if count_section(handoff_path, heading) > before:
-            return "reported"
+            return "reported", ""
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return "timeout"
+            return "timeout", ""
         step = min(poll_s, remaining)
         started = time.monotonic()
         if dispatch_id and worker_done_seen(dispatch_id, step):
-            return "reported" if count_section(handoff_path, heading) > before else "done_no_report"
+            return ("reported" if count_section(handoff_path, heading) > before else "done_no_report"), ""
+        if watch:
+            found = watch.poll()
+            if found and count_section(handoff_path, heading) <= before:
+                return found
         leftover = step - (time.monotonic() - started)
         if leftover > 0:
             time.sleep(leftover)
@@ -382,14 +475,40 @@ def run_with_fallback(
     max_attempts = max(4, len({c["provider"] for c in cfg["catalog"]}))
     use_orca_usage = cfg.get("orca_usage", True)
     threshold = float(cfg.get("quota_threshold_percent", 90))
+    auth_cooldown_minutes = float(cfg.get("auth_cooldown_minutes", 60))
+    auth_settle_s = float(cfg.get("auth_settle_seconds", 90)) if cfg.get("auth_watch", True) else -1.0
+    idle_s = float(cfg.get("worker_idle_minutes", 30)) * 60
+    auth_failed: dict[str, str] = {}
+    quota_failed: set[str] = set()
+
+    def note_stop(event: dict) -> None:
+        """History for this run, plus a findings line so a worker that died still shows after --cleanup."""
+        state["history"].append({**event, "at": now_iso()})
+        if role != "review":
+            save_state(handoff_path, state)
+        record_worker_finding(state, event)
+
+    def drop_for_auth(provider: str, agent: str, detail: str) -> None:
+        print(f"[Dispatch] Credentials failed on '{provider}' ({agent}): {detail}", file=sys.stderr)
+        auth_failed[provider] = detail
+        excluded_providers.add(provider)
+        mark_auth(provider, auth_cooldown_minutes, detail)
+        note_stop({"event": "auth_error", "role": role, "agent": agent, "provider": provider, "detail": detail})
+        if override_agent:
+            dropped_exit(f"The agent '{agent}' was named with --agent, so dispatch does not switch providers.", auth_failed, quota_failed)
+        print("[Dispatch] Trying another provider...", file=sys.stderr)
+
+    def drop_for_quota(provider: str) -> None:
+        excluded_providers.add(provider)
+        quota_failed.add(provider)
+        mark_quota(provider, cooldown_minutes)
     band = float(cfg.get("quota_band_percent", 10))
 
     for attempt in range(max_attempts):
         candidates = get_available_catalog(cfg, excluded_providers)
         usage = read_usage()
         if not candidates:
-            print("ERROR: All enabled providers exhausted or rate-limited.", file=sys.stderr)
-            sys.exit(2 if excluded_providers else 1)
+            dropped_exit("All enabled providers are exhausted, rate-limited or failed their credentials.", auth_failed, quota_failed)
         quotas: dict = {}
         if use_orca_usage and not override_agent:
             limits = read_rate_limits(float(cfg.get("orca_usage_timeout_seconds", 30)))
@@ -425,7 +544,7 @@ def run_with_fallback(
             )
             agent = override_agent or parse_spec_tag(spec, "IMPLEMENT_AGENT", "") or (chosen["agent"] if chosen else "")
             if not agent:
-                no_other_model_exit(role, prev, bool(excluded_providers))
+                no_other_model_exit(role, prev, auth_failed, quota_failed)
             explicit_effort = override_effort or parse_spec_tag(spec, "IMPLEMENT_EFFORT", "")
             orca_agent, model, provider, efforts = resolve_launch(agent)
             effort = fit_effort(agent, (explicit_effort or effort).lower(), efforts, bool(explicit_effort))
@@ -455,7 +574,7 @@ def run_with_fallback(
             )
             agent = override_agent or (chosen["agent"] if chosen else "")
             if not agent:
-                no_other_model_exit(role, prev, bool(excluded_providers))
+                no_other_model_exit(role, prev, auth_failed, quota_failed)
             if agent in self_models:
                 print(f"ERROR: The reviewer '{agent}' is the planned implementer's own model; pick another agent.", file=sys.stderr)
                 sys.exit(1)
@@ -492,7 +611,7 @@ def run_with_fallback(
             )
             agent = override_agent or parse_spec_tag(spec, "AUDIT_AGENT", "") or (chosen["agent"] if chosen else "")
             if not agent:
-                no_other_model_exit(role, prev, bool(excluded_providers))
+                no_other_model_exit(role, prev, auth_failed, quota_failed)
             if agent in self_models:
                 print(
                     f"ERROR: The auditor '{agent}' is the implementer's own model. A model never audits its own work; "
@@ -528,6 +647,11 @@ def run_with_fallback(
                 f"with a different model than '{prev.get('agent') or 'unknown'}'.",
                 file=sys.stderr,
             )
+        if provider in excluded_providers:
+            dropped_exit(
+                f"'{agent}' is named for this run (spec tag or --agent), and its provider '{provider}' already failed in this run.",
+                auth_failed, quota_failed,
+            )
         report = review_path(handoff_path) if role == "review" else handoff_path
         if role == "review":
             report.unlink(missing_ok=True)
@@ -551,11 +675,14 @@ def run_with_fallback(
         start_res = subprocess.run(cmd, capture_output=True, text=True)
 
         if start_res.returncode != 0:
-            combined = f"{start_res.stdout}\n{start_res.stderr}".lower()
-            if any(tok in combined for tok in QUOTA_TOKENS) and not override_agent:
+            combined = f"{start_res.stdout}\n{start_res.stderr}"
+            bad_key = worker_health.auth_error(worker_health.output_text(start_res.stdout) + "\n" + start_res.stderr, 60)
+            if bad_key:
+                drop_for_auth(provider, agent, bad_key)
+                continue
+            if any(tok in combined.lower() for tok in QUOTA_TOKENS) and not override_agent:
                 print(f"[Dispatch] Provider '{provider}' hit quota/rate limit. Auto-falling back...", file=sys.stderr)
-                excluded_providers.add(provider)
-                mark_quota(provider, cooldown_minutes)
+                drop_for_quota(provider)
                 continue
             print(start_res.stderr or start_res.stdout, file=sys.stderr)
             sys.exit(1)
@@ -581,25 +708,55 @@ def run_with_fallback(
         if not dispatch_id:
             print("[Dispatch] WARNING: no dispatch id in the worker-start receipt; waiting on the handoff only.", file=sys.stderr)
         print(f"[Dispatch] Worker started (dispatch={dispatch_id or 'unknown'}). Waiting for {heading} in {handoff_path.name}...")
-        outcome = wait_for_worker(report, heading, before, dispatch_id, timeout_s, poll_s)
+        watch = None
+        if dispatch_id:
+            watch = worker_health.WorkerWatch(
+                partial(read_worker_output, dispatch_id), auth_settle_s, idle_s, show=partial(show_worker, dispatch_id),
+            )
+        _active.update(dispatch=dispatch_id, handoff=handoff_path, state=state if role != "review" else None, role=role,
+                       agent=agent, provider=provider)
+        outcome, detail = wait_for_worker(report, heading, before, dispatch_id, timeout_s, poll_s, watch)
+        _active.update(dispatch="")
 
         if state_digest(handoff_path) != state_before:
             state_tamper_exit(f"The dispatcher state file {state_path(handoff_path)} changed while the worker ran.")
         if outcome == "timeout":
-            if dispatch_id:
-                subprocess.run(["orca", "orchestration", "worker-stop", "--dispatch", dispatch_id, "--json"], capture_output=True, text=True)
+            stopped = stop_worker(dispatch_id)
+            note_stop({"event": "worker_stopped", "reason": "timeout", "role": role, "agent": agent, "provider": provider, "stopped": stopped})
             print(f"ERROR: Worker did not append {heading} within {timeout_s / 60:g} min and was stopped.", file=sys.stderr)
             sys.exit(1)
-        if outcome == "done_no_report":
-            output = orca_json(["worker-read", "--dispatch", dispatch_id, "--limit", "200"]).lower()
-            if any(tok in output for tok in QUOTA_TOKENS) and not override_agent:
-                print(f"[Dispatch] Worker on '{provider}' stopped on quota/rate limit. Auto-falling back...", file=sys.stderr)
-                excluded_providers.add(provider)
-                mark_quota(provider, cooldown_minutes)
-                continue
+        if outcome == "auth":
+            stopped = stop_worker(dispatch_id)
+            print(f"[Dispatch] The worker is stuck on a credential error; {'stopped it' if stopped else 'could not confirm the stop'}.", file=sys.stderr)
+            drop_for_auth(provider, agent, detail)
+            continue
+        if outcome == "idle":
+            stopped = stop_worker(dispatch_id)
+            note_stop({"event": "worker_stopped", "reason": "idle", "role": role, "agent": agent, "provider": provider, "stopped": stopped})
             print(
-                f"ERROR: Worker finished without appending {heading}. "
-                f"Read its output with: orca orchestration worker-read --dispatch {dispatch_id}",
+                f"ERROR: Worker '{agent}' ({provider}) printed nothing new for {idle_s / 60:g} min and was "
+                f"{'stopped' if stopped else 'asked to stop (not confirmed)'}. Its last lines:\n{detail}\n"
+                f"Read more with: orca orchestration worker-read --dispatch {dispatch_id}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if outcome in ("done_no_report", "stopped"):
+            output = worker_health.output_text(read_worker_output(dispatch_id))
+            bad_key = worker_health.auth_error(output)
+            if bad_key:
+                drop_for_auth(provider, agent, bad_key)
+                continue
+            if any(tok in output.lower() for tok in QUOTA_TOKENS) and not override_agent:
+                print(f"[Dispatch] Worker on '{provider}' stopped on quota/rate limit. Auto-falling back...", file=sys.stderr)
+                drop_for_quota(provider)
+                continue
+            how = f"Orca reports the worker stopped ({detail}) without worker_done" if outcome == "stopped" else "Worker finished"
+            note_stop({"event": "worker_stopped", "reason": detail or "no_report", "role": role, "agent": agent, "provider": provider,
+                       "detail": "; ".join(worker_health.tail(output, 3))})
+            print(
+                f"ERROR: {how} and without appending {heading}. Its last lines:\n"
+                + "\n".join(worker_health.redact(ln) for ln in worker_health.tail(output, 10))
+                + f"\nRead more with: orca orchestration worker-read --dispatch {dispatch_id}",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -645,8 +802,7 @@ def run_with_fallback(
         print("ERROR: The auditor's ## AUDIT VERDICT does not start with AUDIT PASSED or AUDIT FAILED.", file=sys.stderr)
         sys.exit(1)
 
-    print(f"ERROR: Gave up after {max_attempts} attempts; every try hit quota or rate limits.", file=sys.stderr)
-    sys.exit(2)
+    dropped_exit(f"Gave up after {max_attempts} attempts; every try hit quota, rate limits or a credential failure.", auth_failed, quota_failed)
 
 def verify_commands(spec: str) -> list[str]:
     return [m.strip() for m in re.findall(r"^\s*VERIFY_CMD:\s*(.+?)\s*$", spec, flags=re.MULTILINE)]
@@ -904,15 +1060,24 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
 def main():
     parser = argparse.ArgumentParser(description="Adaptive 4-Tier Orca Worker Dispatcher")
     parser.add_argument("--role", choices=["review", "implement", "audit"])
-    parser.add_argument("--handoff", required=True)
+    parser.add_argument("--handoff")
     parser.add_argument("--agent", default=None)
     parser.add_argument("--effort", default=None)
     parser.add_argument("--refresh-spec", action="store_true", help="Lead only: re-freeze the spec after editing the handoff")
     parser.add_argument("--reset", action="store_true", help="Lead only: clear the failure count and BLOCKED status")
     parser.add_argument("--cleanup", action="store_true", help="Lead only: delete the ticket's state file once it is DONE")
     parser.add_argument("--skip-review", action="store_true", help="Lead only, when the user says so: freeze the spec without a passed spec review")
+    parser.add_argument("--clear-cooldown", metavar="PROVIDER", help="after the user fixed a key or a limit reset: let routing use this provider again")
     args = parser.parse_args()
 
+    if args.clear_cooldown:
+        if clear_cooldown(args.clear_cooldown):
+            print(f"[Dispatch] Cleared the quota and credential cooldown of '{args.clear_cooldown}'.")
+        else:
+            print(f"[Dispatch] '{args.clear_cooldown}' had no cooldown.")
+        return
+    if not args.handoff:
+        parser.error("--handoff is required")
     handoff_path = Path(args.handoff)
     if args.cleanup:
         path = state_path(handoff_path)
@@ -928,6 +1093,8 @@ def main():
     cfg = load_routing()
     max_age_s = (float(cfg.get("worker_timeout_minutes", 60)) * 2 + float(cfg.get("verify_timeout_minutes", 20)) + 30) * 60
     acquire_worktree_lock(handoff_path, args.role, max_age_s)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal)
     if args.role == "review":
         run_review(cfg, handoff_path, args.agent, args.effort)
         return

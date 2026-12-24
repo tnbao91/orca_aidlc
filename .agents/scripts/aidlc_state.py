@@ -146,3 +146,20 @@ def mark_quota(provider: str, cooldown_minutes: float) -> None:
     with usage_ledger() as data:
         entry = data["providers"].setdefault(provider, {})
         entry["quota_until"] = (utc_now() + datetime.timedelta(minutes=cooldown_minutes)).isoformat(timespec="seconds")
+
+def mark_auth(provider: str, cooldown_minutes: float, detail: str) -> None:
+    """A credential failure: skipped like a quota cooldown, but with its own reason so the user knows to fix the key."""
+    with usage_ledger() as data:
+        entry = data["providers"].setdefault(provider, {})
+        entry["auth_until"] = (utc_now() + datetime.timedelta(minutes=cooldown_minutes)).isoformat(timespec="seconds")
+        entry["auth_error"] = detail
+        entry["auth_at"] = utc_now().isoformat(timespec="seconds")
+
+def clear_cooldown(provider: str) -> bool:
+    """Forget a provider's quota and auth cooldown, after the user renewed a key or a limit reset."""
+    with usage_ledger() as data:
+        entry = data["providers"].get(provider, {})
+        found = any(k in entry for k in ("quota_until", "auth_until", "auth_error", "auth_at"))
+        for key in ("quota_until", "auth_until", "auth_error", "auth_at"):
+            entry.pop(key, None)
+        return found
