@@ -60,7 +60,7 @@
     {
       "id": "T-06",
       "title": "UI components for Routing Editor, Inbox, and Setup/Upgrade/Bisect tabs",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": ["T-01"],
       "prd_version": "v1.1",
       "arch_version": "v1.1",
