@@ -33,6 +33,8 @@ DEFAULT_REF = "main"
 RECORD = Path(".agents/template.json")
 PROJECT_FILES = {"docs/PRD.md", "docs/ARCHITECTURE.md", "docs/BOARD.json", "docs/learned_rules.json", "README.md", "LICENSE"}
 PROJECT_PREFIXES = ("public/",)
+PLUGIN_SKIP_FILES = {"orca-plugin.json", "tsconfig.json"}
+PLUGIN_SKIP_PREFIXES = ("plugin/",)
 KEYS_ONLY_JSON = {".agents/routing.json", ".orca/config.json"}
 SKIP_PARTS = {"node_modules", "__pycache__", ".git"}
 
@@ -71,7 +73,12 @@ class Template:
         for line in git("ls-tree", "-r", "--full-tree", commit, cwd=self.dir).splitlines():
             meta, path = line.split("\t", 1)
             kind, blob = meta.split()[1:3]
-            if kind == "blob" and not any(p in SKIP_PARTS for p in path.split("/")):
+            if (
+                kind == "blob"
+                and not any(p in SKIP_PARTS for p in path.split("/"))
+                and path not in PLUGIN_SKIP_FILES
+                and not path.startswith(PLUGIN_SKIP_PREFIXES)
+            ):
                 out[path] = blob
         return out
 
@@ -122,7 +129,12 @@ def plan(template: Template, root: Path, base_commit: str | None) -> list[dict]:
     actions: list[dict] = []
     paths = set(template.files) | {p for p in template.history if (root / p).is_file()}
     for path in sorted(paths):
-        if project_owned(path) or any(p in SKIP_PARTS for p in path.split("/")):
+        if (
+            project_owned(path)
+            or path in PLUGIN_SKIP_FILES
+            or path.startswith(PLUGIN_SKIP_PREFIXES)
+            or any(p in SKIP_PARTS for p in path.split("/"))
+        ):
             continue
         local_path = root / path
         local = local_path.read_bytes() if local_path.is_file() else None

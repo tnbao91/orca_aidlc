@@ -30,6 +30,8 @@ RECORD = Path(".agents/template.json")
 ROUTING = Path(".agents/routing.json")
 ORCA_CONFIG = Path(".orca/config.json")
 PROJECT_OWNED = {"README.md", "LICENSE"}
+PLUGIN_SKIP_FILES = {"orca-plugin.json", "tsconfig.json"}
+PLUGIN_SKIP_PREFIXES = ("plugin/",)
 EXIT_CONFLICT = 9
 
 
@@ -68,7 +70,13 @@ class Template:
         for line in git("ls-tree", "-r", "--full-tree", self.commit, cwd=self.dir).splitlines():
             meta, path = line.split("\t", 1)
             mode, kind, blob = meta.split()
-            if kind == "blob" and mode in ("100644", "100755") and path != str(RECORD):
+            if (
+                kind == "blob"
+                and mode in ("100644", "100755")
+                and path != str(RECORD)
+                and path not in PLUGIN_SKIP_FILES
+                and not path.startswith(PLUGIN_SKIP_PREFIXES)
+            ):
                 self.files[path] = (mode, blob)
 
     def read(self, path: str) -> bytes:

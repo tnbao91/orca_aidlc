@@ -237,6 +237,18 @@ class InitTest(unittest.TestCase):
         self.assertTrue(text.endswith("A line the template added.\n"))
         self.assertFalse((self.proj / "AGENTS.md.upgrade-new").exists())
 
+    def test_skips_orca_plugin_files(self):
+        (self.tpl / "orca-plugin.json").write_text('{"id":"express-aidlc"}\n')
+        (self.tpl / "tsconfig.json").write_text('{}\n')
+        (self.tpl / "plugin").mkdir(exist_ok=True)
+        (self.tpl / "plugin/worker.ts").write_text("export default function activate() {}\n")
+        git(self.tpl, "add", "-A")
+        git(self.tpl, "commit", "-qm", "add plugin")
+        self.assertEqual(self.init(str(self.proj)).returncode, 0)
+        self.assertFalse((self.proj / "orca-plugin.json").exists())
+        self.assertFalse((self.proj / "tsconfig.json").exists())
+        self.assertFalse((self.proj / "plugin").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
