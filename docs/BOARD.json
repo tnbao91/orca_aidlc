@@ -1,5 +1,17 @@
 {
-  "prd_version": "v1.0",
-  "arch_version": "v1.0",
-  "tickets": []
+  "prd_version": "v1.1",
+  "arch_version": "v1.1",
+  "tickets": [
+    {
+      "id": "T-01",
+      "title": "Parallel ticket scheduler and integration",
+      "status": "PENDING",
+      "depends_on": [],
+      "prd_version": "v1.1",
+      "arch_version": "v1.1",
+      "complexity": "HIGH",
+      "risk": "MEDIUM",
+      "visual_review": "NOT_REQUIRED"
+    }
+  ]
 }
