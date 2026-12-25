@@ -61,7 +61,7 @@ function parseTimestamp(value: string | null): number | null {
 const LEDGER_COLUMNS: readonly TableColumn[] = [
   { key: 'model', label: 'Model', width: 'auto', minWidth: 'md' },
   { key: 'runs', label: 'Runs', align: 'end', width: 'xs' },
-  { key: 'pf', label: 'I / A / R', align: 'end', width: 'md' },
+  { key: 'ria', label: 'R/I/A', align: 'end', width: 'sm' },
   { key: 'median', label: 'Time', align: 'end', width: 'xs' },
 ]
 
@@ -86,20 +86,15 @@ function extractCleanModelId(row: ModelLedgerRow): string {
 
 function toLedgerTableRow(row: ModelLedgerRow): TableRow {
   const modelId = extractCleanModelId(row)
-  const errCount = Object.values(row.problems).reduce((sum, n) => sum + (n > 0 ? n : 0), 0)
-  const revOk = row.reviewOk ?? 0
-  const revFail = row.reviewNeedsWork ?? 0
-  const parts: string[] = []
-  if (row.implPassed + row.implFailed > 0) parts.push(`I ${row.implPassed}/${row.implFailed}`)
-  if (row.auditPassed + row.auditFailed > 0) parts.push(`A ${row.auditPassed}/${row.auditFailed}`)
-  if (revOk + revFail > 0) parts.push(`R ${revOk}/${revFail}`)
-  const summary = parts.length > 0 ? parts.join(' · ') : '-'
+  const rev = (row.reviewOk ?? 0) + (row.reviewNeedsWork ?? 0)
+  const impl = row.implPassed + row.implFailed
+  const audit = row.auditPassed + row.auditFailed
   return {
     key: `${row.provider}:${row.agent}:${row.model}`,
     cells: {
       model: modelId,
       runs: row.runs,
-      pf: errCount > 0 ? `${summary} (!${errCount})` : summary,
+      ria: `${rev}/${impl}/${audit}`,
       median: formatDuration(row.medianSeconds),
     },
   }
