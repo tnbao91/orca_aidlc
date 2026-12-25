@@ -27,7 +27,7 @@
     {
       "id": "T-03",
       "title": "Integrate plugin decisions and scheduler board checkpoints (pb888d387)",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [
         "T-02"
       ],

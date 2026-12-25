@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'orca/testing'
@@ -221,4 +221,147 @@ describe('loadModelLedger', () => {
       medianSeconds: 42.5, problems: { quota: 1 },
     }])
   })
+})
+
+test('overlays scheduler checkpoints and recounts board columns', async () => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'aidlc-board-inbox-')))
+  try {
+    writeFileSync(path.join(dir, 'inbox.py'), '')
+    const state = { root: dir, branch: 'feat/plugin', records: [], sessions: ['s_abc123'], itemIds: ['visual:s_abc123_T-01'], items: [{ itemId: 'visual:s_abc123_T-01', session: 's_abc123', ticket: 's_abc123_T-01', actions: ['approve-visual'], evidence: [] }], checkpoints: [
+      { session: 's_abc123', ticket: 'T-01', phase: 'approved_gate', role: 'audit', reason: 'review', evidence: [] },
+      { session: 's_abc123', ticket: 'T-02', phase: 'stopped', role: 'implement', reason: 'failed', evidence: [] },
+      { session: 's_abc123', ticket: 'T-03', phase: 'done', role: null, reason: null, evidence: [] },
+    ] }
+    const runner: CommandRunner = async (_cmd, args) => {
+      if (args[0] === 'inbox.py') return okResult(JSON.stringify({ ok: true, state }))
+      if (args[0].includes('board.py')) return okResult(JSON.stringify({ columns: { pending: [{ id: 'T-01' }, { id: 'T-02' }], done: [{ id: 'T-03' }] } }))
+      return okResult('')
+    }
+    const board = await loadBoard(makeWorkspace({ path: dir }), runner)
+    assert.deepEqual(board.counts, { running: 0, needs_you: 1, waiting_lead: 1, pending: 0, done: 1 })
+    assert.equal(board.tickets[0].role, 'audit')
+    assert.equal(board.tickets[1].status, 'stopped')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('shows cleanup after publish, clears stale blocked reasons on retry, and keeps proposal notes', async () => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'aidlc-board-phases-')))
+  try {
+    writeFileSync(path.join(root, 'inbox.py'), '')
+    const session = 's_abc123'
+    const checkpoint = (ticket: string, phase: string, reason: string | null = null, role: string | null = null) => ({
+      ticket, session, phase, reason, role, evidence: [],
+    })
+    const items = [{ itemId: 'proposal:p9', session, ticket: 's_abc123_T-07', actions: ['apply'], evidence: [] }]
+    const state = {
+      root, branch: 'feat/plugin', records: [], sessions: [session, 's_def456'], items, itemIds: items.map((item) => item.itemId),
+      checkpoints: [
+        checkpoint('T-01', 'done'), checkpoint('T-02', 'cleanup'), checkpoint('T-03', 'cleanup_failed', 'Cleanup failed'),
+        { ...checkpoint('T-02', 'done'), session: 's_def456' },
+        checkpoint('T-04', 'stopped', 'BLOCKED after 3 attempts'), checkpoint('T-05', 'implement', 'BLOCKED after 3 attempts', 'implement'),
+        checkpoint('T-06', 'done', 'BLOCKED after 3 attempts'), checkpoint('T-07', 'approved_gate'),
+        checkpoint('T-08', 'stopped'),
+      ],
+    }
+    const boardRow = (id: string, board_status: string, note = '') => ({ id, session, board_status, note, role: 'audit', last_provider: 'openai' })
+    const columns = {
+      done: ['T-01', 'T-02', 'T-03'].map((id) => boardRow(id, 'DONE')),
+      pending: [boardRow('T-06', 'PENDING')],
+      needs_you: [
+        boardRow('T-04', 'BLOCKED'), boardRow('T-05', 'BLOCKED', 'Reset required'),
+        boardRow('T-07', 'PENDING', 'Decide worker proposal'), boardRow('T-08', 'PENDING', 'Original board note'),
+      ],
+    }
+    const runner: CommandRunner = async (_cmd, args) => {
+      if (args[0] === 'inbox.py') return okResult(JSON.stringify({ ok: true, state }))
+      if (args[0].endsWith('board.py')) return okResult(JSON.stringify({ columns }))
+      return okResult('')
+    }
+    const board = await loadBoard(makeWorkspace({ path: root }), runner)
+    assert.equal(board.error, null)
+    assert.deepEqual(board.counts, { running: 2, needs_you: 2, waiting_lead: 2, pending: 0, done: 2 })
+    const details = Object.fromEntries(board.tickets.map((ticket) => [ticket.id, [ticket.column, ticket.status, ticket.blockedReason]]))
+    assert.deepEqual(details, {
+      'T-01': ['done', 'DONE', null],
+      'T-02': ['running', 'cleanup', null],
+      'T-03': ['waiting_lead', 'cleanup_failed', 'Cleanup failed'],
+      'T-04': ['needs_you', 'stopped', 'BLOCKED after 3 attempts'],
+      'T-05': ['running', 'implement', null],
+      'T-06': ['done', 'done', null],
+      'T-07': ['needs_you', 'approved_gate', 'Decide worker proposal'],
+      'T-08': ['waiting_lead', 'stopped', 'Original board note'],
+    })
+    const retry = board.tickets.find((ticket) => ticket.id === 'T-05')
+    assert.equal(retry?.provider, 'openai')
+    assert.equal(retry?.role, 'implement')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('reports conflicting scheduler and board sessions without attaching their metadata', async () => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'aidlc-board-sessions-')))
+  try {
+    writeFileSync(path.join(root, 'inbox.py'), '')
+    const local = 's_abc123'
+    const foreign = 's_def456'
+    const agents = path.join(root, '.agents')
+    mkdirSync(path.join(agents, `evidence_${foreign}_T-02`), { recursive: true })
+    writeFileSync(path.join(agents, `handoff_${foreign}_T-02.md`), 'Handoff')
+    writeFileSync(path.join(agents, `review_${foreign}_T-02.md`), 'Review')
+    const checkpoint = (ticket: string, session = local) => ({ ticket, session, phase: 'implement', role: 'implement', reason: null, evidence: [] })
+    const state = {
+      root, branch: 'feat/plugin', records: [], sessions: [local, foreign], items: [], itemIds: [],
+      checkpoints: [checkpoint('T-01'), checkpoint('T-01', foreign), checkpoint('T-02'), checkpoint('T-03'), checkpoint('T-04')],
+    }
+    const boardRow = (id: string, session: string, board_status = 'PENDING') => ({
+      id, session, board_status, role: 'review', last_provider: 'openai', agent: 'codex', failures: 2,
+    })
+    const columns = {
+      running: [boardRow('T-03', foreign, ''), boardRow('T-04', local)],
+      pending: [boardRow('T-01', local), boardRow('T-02', foreign), boardRow('T-03', local), boardRow('T-04', local)],
+    }
+    const runner: CommandRunner = async (_cmd, args) => {
+      if (args[0] === 'inbox.py') return okResult(JSON.stringify({ ok: true, state }))
+      if (args[0].endsWith('board.py')) return okResult(JSON.stringify({ columns }))
+      return okResult('')
+    }
+    const board = await loadBoard(makeWorkspace({ path: root }), runner)
+    assert.equal(board.error, null)
+    assert.deepEqual(board.counts, { running: 1, needs_you: 0, waiting_lead: 3, pending: 0, done: 0 })
+    for (const id of ['T-01', 'T-02', 'T-03']) {
+      const ticket = board.tickets.find((row) => row.id === id)
+      assert.ok(ticket)
+      assert.equal(ticket.status, 'conflicting sessions')
+      assert.match(ticket.blockedReason ?? '', /Conflicting scheduler sessions/)
+      assert.equal(ticket.column, 'waiting_lead')
+      for (const key of ['provider', 'agent', 'role', 'handoffPath', 'reviewPath', 'evidenceDir'] as const) assert.equal(ticket[key], null, key)
+      assert.equal(ticket.failures, 0)
+    }
+    const duplicates = board.tickets.filter((row) => row.id === 'T-04')
+    assert.equal(duplicates.length, 1)
+    assert.equal(duplicates[0].provider, 'openai')
+    assert.equal(duplicates[0].role, 'implement')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('keeps base board data when loading the Inbox state fails', async () => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'aidlc-board-error-')))
+  try {
+    writeFileSync(path.join(root, 'inbox.py'), '')
+    const runner: CommandRunner = async (_cmd, args) => {
+      if (args[0] === 'inbox.py') return failResult('Invalid scheduler checkpoint')
+      if (args[0].endsWith('board.py')) return okResult(JSON.stringify({ columns: { pending: [{ id: 'T-01', title: 'Queue', board_status: 'PENDING' }] } }))
+      return okResult('  ok Python\n')
+    }
+    const board = await loadBoard(makeWorkspace({ path: root }), runner)
+    assert.match(board.error ?? '', /Invalid scheduler checkpoint.*Refresh/)
+    assert.equal(board.counts.pending, 1)
+    assert.equal(board.tickets[0].title, 'Queue')
+    assert.equal(board.health[0].label, 'Python')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

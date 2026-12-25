@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
+import { loadInteractiveState } from './routing-inbox.ts'
 import { execCommand, resolveGitCommonDir, safeJsonParse, type CommandRunner } from '../lib/exec.ts'
 import type {
   BoardColumn,
@@ -117,9 +118,10 @@ export async function loadBoard(
     return { workspace, generatedAt: new Date().toISOString(), counts: emptyCounts(), tickets: [], health: [], error: guardError ?? 'No active workspace path.' }
   }
   const cwd = workspace.path
-  const [boardRes, healthRes] = await Promise.all([
+  const [boardRes, healthRes, interactive] = await Promise.all([
     runner('python3', ['.agents/scripts/board.py', '--json'], { cwd }),
     runner('python3', ['.agents/scripts/init.py', '--check'], { cwd }),
+    loadInteractiveState(workspace, runner),
   ])
   const health = parseHealthOutput(healthRes.stdout)
   const counts = emptyCounts()
@@ -136,16 +138,71 @@ export async function loadBoard(
   const generatedAt = asNonEmptyString(data.generated) ?? new Date().toISOString()
   const boardError = asNonEmptyString(typeof data.board_error === 'string' ? data.board_error.trim() : '')
   const rawColumns = isRecord(data.columns) ? data.columns : {}
+  const rowsById = new Map<string, { ticket: BoardTicket; session: string | null }[]>()
   for (const [sourceKey, targetColumn] of BOARD_COLUMN_MAP) {
     const rawList = rawColumns[sourceKey]
     if (!Array.isArray(rawList)) continue
     for (const rawItem of rawList) {
       if (!isRecord(rawItem)) continue
-      tickets.push(mapBoardTicket(rawItem, targetColumn, cwd))
-      counts[targetColumn] += 1
+      const ticket = mapBoardTicket(rawItem, targetColumn, cwd)
+      if (!interactive.state) {
+        tickets.push(ticket)
+        continue
+      }
+      const rows = rowsById.get(ticket.id) ?? []
+      rows.push({ ticket, session: asNonEmptyString(rawItem.session) })
+      rowsById.set(ticket.id, rows)
     }
   }
-  return { workspace, generatedAt, counts, tickets, health, error: boardError }
+  if (interactive.state) {
+    for (const rows of rowsById.values()) {
+      const { ticket } = rows.find((row) => row.ticket.status) ?? rows[0]
+      const boardDone = ticket.status.toUpperCase() === 'DONE' || ticket.column === 'done'
+      const matches = interactive.state.checkpoints.filter((c) => c.ticket === ticket.id && !(boardDone && c.phase === 'done'))
+      if (matches.length === 0) {
+        tickets.push(...rows.map((row) => row.ticket))
+        continue
+      }
+      const checkpoint = matches[0]
+      if (matches.length > 1 || rows.some((row) => row.session !== null && row.session !== checkpoint.session)) {
+        tickets.push({
+          ...ticket,
+          column: 'waiting_lead',
+          status: 'conflicting sessions',
+          blockedReason: 'Conflicting scheduler sessions. Inspect the checkpoints.',
+          role: null,
+          agent: null,
+          provider: null,
+          failures: 0,
+          proposalsCount: 0,
+          handoffPath: null,
+          reviewPath: null,
+          evidenceDir: null,
+          updatedAt: null,
+        })
+        continue
+      }
+      if (checkpoint.phase === 'done') {
+        ticket.column = 'done'
+      } else if (checkpoint.phase === 'approved_gate') {
+        ticket.column = 'needs_you'
+      } else if (['stopped', 'tamper', 'integration_failed', 'cleanup_failed'].includes(checkpoint.phase)) {
+        const key = `${checkpoint.session}_${checkpoint.ticket}`
+        const hasVisual = interactive.state.itemIds.includes(`visual:${key}`)
+        const hasProposal = interactive.state.items?.some((item) => item.itemId.startsWith('proposal:') && item.ticket === key)
+        const blocked = ticket.status.toUpperCase() === 'BLOCKED' || /\bblocked\b/i.test(checkpoint.reason ?? '')
+        ticket.column = blocked || hasVisual || hasProposal ? 'needs_you' : 'waiting_lead'
+      } else {
+        ticket.column = 'running'
+      }
+      ticket.status = checkpoint.phase
+      ticket.role = checkpoint.role ?? ticket.role
+      ticket.blockedReason = ticket.column === 'needs_you' || ticket.column === 'waiting_lead' ? checkpoint.reason ?? ticket.blockedReason : null
+      tickets.push(ticket)
+    }
+  }
+  for (const ticket of tickets) counts[ticket.column] += 1
+  return { workspace, generatedAt, counts, tickets, health, error: [boardError, interactive.error].filter(Boolean).join('; ') || null }
 }
 
 function buildUsageWindow(label: string, raw: unknown, thresholdPercent: number, nowMs: number): UsageWindow | null {
