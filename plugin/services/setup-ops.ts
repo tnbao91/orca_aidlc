@@ -37,8 +37,8 @@ const isRecord = (v: unknown): v is UnknownRecord => typeof v === 'object' && v 
 
 function aidlcGuardError(workspace: WorkspaceSnapshot): string | null {
   if (!workspace.path) return 'No active workspace path.'
-  if (!workspace.isLocal) return 'Express AI-DLC scripts require a local workspace.'
-  if (!workspace.hasAidlc) return 'Active workspace does not have Express AI-DLC initialized.'
+  if (!workspace.isLocal) return 'Orca AI-DLC scripts require a local workspace.'
+  if (!workspace.hasAidlc) return 'Active workspace does not have Orca AI-DLC initialized.'
   return null
 }
 

@@ -56,7 +56,10 @@ describe('loadRouting', () => {
       assert.equal(snap.error, null)
       assert.equal(snap.routing?.quota_threshold_percent, 90)
       assert.equal(snap.config?.defaultLead, 'neon')
-      assert.deepEqual(snap.installed, [{ id: 'claude', name: 'Claude', models: ['claude-sonnet'] }, { id: 'codex', name: 'Codex', models: [] }])
+      assert.deepEqual(snap.installed, [
+        { id: 'claude', name: 'Claude', models: ['claude-sonnet'], modelDetails: [{ id: 'claude-sonnet', label: 'claude-sonnet', efforts: [] }] },
+        { id: 'codex', name: 'Codex', models: [], modelDetails: [] },
+      ])
       const fallback = await loadRouting(makeWorkspace({ path: tmpDir }), async () => failResult('orca missing'))
       assert.equal(fallback.error, null)
       assert.deepEqual(fallback.installed, [])

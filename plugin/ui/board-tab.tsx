@@ -10,8 +10,8 @@ export type BoardTabProps = {
 
 const COLUMNS: readonly { key: BoardColumn; label: string; tone: Tone }[] = [
   { key: 'running', label: 'Running', tone: 'accent' },
-  { key: 'needs_you', label: 'Needs you', tone: 'warning' },
-  { key: 'waiting_lead', label: 'Waiting Lead', tone: 'accent' },
+  { key: 'needs_you', label: 'Needs you', tone: 'danger' },
+  { key: 'waiting_lead', label: 'Waiting Lead', tone: 'warning' },
   { key: 'pending', label: 'Pending', tone: 'neutral' },
   { key: 'done', label: 'Done', tone: 'success' },
 ]
@@ -87,7 +87,7 @@ export function BoardTab({ board, loading, onRefresh, onOpenFile }: BoardTabProp
       <Row gap="sm" align="center" justify="between" wrap>
         <Row gap="xs" align="center" wrap>
           {COLUMNS.map((col) => (
-            <Badge key={col.key} tone={counts[col.key] > 0 ? col.tone : 'neutral'}>
+            <Badge key={col.key} tone={col.tone}>
               {col.label}: {counts[col.key]}
             </Badge>
           ))}

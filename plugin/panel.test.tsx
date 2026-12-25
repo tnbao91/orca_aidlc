@@ -10,8 +10,8 @@ describe('panel', () => {
     assert.ok(panel.find({ text: 'Build foundation' }))
     assert.equal(host.callsOf('plugin.request').length >= 2, true)
     for (const value of ['usage', 'routing', 'inbox', 'setup']) {
-      await panel.select({ label: 'Express AI-DLC sections' }, value)
-      assert.equal(panel.valueOf({ label: 'Express AI-DLC sections' }), value)
+      await panel.select({ label: 'Orca AI-DLC sections' }, value)
+      assert.equal(panel.valueOf({ label: 'Orca AI-DLC sections' }), value)
     }
     const calls = JSON.stringify(host.calls)
     for (const method of ['workspace.info', 'board.load', 'usage.load', 'ledger.load', 'routing.load', 'inbox.load']) assert.ok(calls.includes(method), method)
@@ -21,7 +21,7 @@ describe('panel', () => {
   })
   test('displays job progress and completion', async () => {
     const panel = await mount(panelModule, { host: mockHost({ requests: scenarios.populated.requests }) })
-    await panel.select({ label: 'Express AI-DLC sections' }, 'setup')
+    await panel.select({ label: 'Orca AI-DLC sections' }, 'setup')
     await panel.press({ text: 'Run Init' })
     await panel.post('job.progress', { jobId: 'job', kind: 'init', stream: 'stdout', chunk: 'Working' })
     assert.ok(panel.find({ text: 'Working' }))

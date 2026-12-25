@@ -2,7 +2,7 @@
   "name": "aidlc-preset-playable",
   "private": true,
   "type": "module",
-  "description": "Express AI-DLC preset for HTML5 playable ads: build, package and gate",
+  "description": "Orca AI-DLC preset for HTML5 playable ads: build, package and gate",
   "scripts": {
     "build": "node tools/build.mjs",
     "gate": "node tools/gate.mjs",

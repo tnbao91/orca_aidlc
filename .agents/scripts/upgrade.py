@@ -1,4 +1,4 @@
-"""aidlc upgrade: bring a project's copy of the Express AI-DLC template up to a newer template version.
+"""aidlc upgrade: bring a project's copy of the Orca AI-DLC template up to a newer template version.
 
     python3 .agents/scripts/upgrade.py                 # plan only: what would change, nothing is written
     python3 .agents/scripts/upgrade.py --diff          # plan plus a unified diff of every change
@@ -217,7 +217,7 @@ def show_diff(path: str, old: bytes | None, new: bytes | None) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Upgrade this project's Express AI-DLC files from the template")
+    parser = argparse.ArgumentParser(description="Upgrade this project's Orca AI-DLC files from the template")
     parser.add_argument("--from", dest="source", default=None, help=f"Template repo URL or local path (default: recorded source, else {DEFAULT_SOURCE})")
     parser.add_argument("--ref", default=None, help=f"Branch, tag or commit of the template (default: recorded ref, else {DEFAULT_REF})")
     parser.add_argument("--diff", action="store_true", help="Also print a unified diff of every planned change")

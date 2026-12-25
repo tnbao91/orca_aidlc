@@ -5,6 +5,7 @@ import type {
   EvidenceItem,
   InboxSnapshot,
   InstalledAgentInfo,
+  InstalledModelInfo,
   LearnedRuleDecideInput,
   LearnedRuleItem,
   OrcaConfigData,
@@ -30,13 +31,27 @@ const isTier = (v: unknown): boolean => typeof v === 'number' && Number.isIntege
 
 function workspaceGuardError(workspace: WorkspaceSnapshot): string | null {
   if (!workspace.path) return 'No active workspace path.'
-  if (!workspace.isLocal) return 'Express AI-DLC scripts require a local workspace.'
-  if (!workspace.hasAidlc) return 'Active workspace does not have Express AI-DLC initialized.'
+  if (!workspace.isLocal) return 'Orca AI-DLC scripts require a local workspace.'
+  if (!workspace.hasAidlc) return 'Active workspace does not have Orca AI-DLC initialized.'
   return null
+}
+
+function parseModelEfforts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const efforts: string[] = []
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) efforts.push(item.trim())
+    else if (isRecord(item)) {
+      const val = asNonEmpty(item.value)
+      if (val) efforts.push(val)
+    }
+  }
+  return efforts
 }
 
 function parseInstalledAgents(installedStdout: string, modelsStdout: string): InstalledAgentInfo[] {
   const modelsByAgent = new Map<string, string[]>()
+  const detailsByAgent = new Map<string, InstalledModelInfo[]>()
   const parsedModels = safeJsonParse<unknown>(modelsStdout)
   if (parsedModels.ok && isRecord(parsedModels.value)) {
     const raw = parsedModels.value.result
@@ -45,8 +60,17 @@ function parseInstalledAgents(installedStdout: string, modelsStdout: string): In
       if (!isRecord(entry) || !Array.isArray(entry.models)) continue
       const agentId = asNonEmpty(entry.agent)
       if (!agentId) continue
-      const ids = entry.models.map((m) => (isRecord(m) ? asNonEmpty(m.id) : null)).filter((x): x is string => x !== null)
+      const ids: string[] = []
+      const details: InstalledModelInfo[] = []
+      for (const m of entry.models) {
+        if (!isRecord(m)) continue
+        const id = asNonEmpty(m.id)
+        if (!id) continue
+        ids.push(id)
+        details.push({ id, label: asNonEmpty(m.label) ?? id, efforts: parseModelEfforts(m.efforts) })
+      }
       modelsByAgent.set(agentId, ids)
+      detailsByAgent.set(agentId, details)
     }
   }
   const parsedInstalled = safeJsonParse<unknown>(installedStdout)
@@ -58,7 +82,12 @@ function parseInstalledAgents(installedStdout: string, modelsStdout: string): In
     if (!isRecord(item)) continue
     const id = asNonEmpty(item.id)
     if (!id) continue
-    installed.push({ id, name: asNonEmpty(item.name) ?? id, models: modelsByAgent.get(id) ?? [] })
+    installed.push({
+      id,
+      name: asNonEmpty(item.name) ?? id,
+      models: modelsByAgent.get(id) ?? [],
+      modelDetails: detailsByAgent.get(id) ?? [],
+    })
   }
   return installed
 }

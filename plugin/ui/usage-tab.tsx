@@ -1,6 +1,6 @@
 import {
-  Badge, Button, Card, EmptyState, Heading, Input, Progress, RelativeTime,
-  Row, Select, Spinner, Stack, Table, Text, type TableColumn, type TableRow,
+  Badge, Button, Card, EmptyState, Grid, Heading, Input, Progress, RelativeTime,
+  Row, Select, Spinner, Stack, Switch, Table, Text, type TableColumn, type TableRow,
 } from 'orca'
 import type {
   ModelLedgerFilter, ModelLedgerRow, ModelLedgerSummary,
@@ -11,11 +11,16 @@ export type UsageTabProps = {
   usage: UsageSnapshot | null
   ledger: ModelLedgerSummary | null
   filter: ModelLedgerFilter
+  sinceDraft?: string
+  showUninstalled?: boolean
+  cooldownMessage?: string | null
   loading: boolean
   clearingProvider: string | null
   onRefresh: () => void
   onClearCooldown: (provider: string) => void
   onFilterChange: (next: ModelLedgerFilter) => void
+  onSinceDraftChange?: (value: string) => void
+  onToggleShowUninstalled?: (next: boolean) => void
 }
 
 const ROLE_OPTIONS = [
@@ -35,9 +40,18 @@ const LEDGER_COLUMNS: readonly TableColumn[] = [
   { key: 'problems', label: 'Problems' },
 ]
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
 function parseLedgerRole(value: string): ModelLedgerFilter['role'] {
   if (value === 'implement' || value === 'audit' || value === 'review') return value
   return undefined
+}
+
+function buildCleanFilter(role: ModelLedgerFilter['role'], since: string | undefined): ModelLedgerFilter {
+  const next: ModelLedgerFilter = {}
+  if (role) next.role = role
+  if (since && since.trim()) next.since = since.trim()
+  return next
 }
 
 function parseTimestamp(value: string | null): number | null {
@@ -70,7 +84,10 @@ function AccountQuotaCard({ account }: { account: ProviderAccountUsage }) {
   return (
     <Stack gap="xs">
       <Row gap="sm" align="center" justify="between" wrap>
-        <Heading level={3}>{account.provider} ({account.agent})</Heading>
+        <Row gap="xs" align="center" wrap>
+          <Heading level={3}>{account.provider} ({account.agent})</Heading>
+          {account.installed === false ? <Badge tone="neutral">CLI not installed</Badge> : null}
+        </Row>
         {account.error ? (
           <Badge tone="danger">{account.error}</Badge>
         ) : account.signedIn ? (
@@ -117,12 +134,21 @@ function CooldownRow({
   clearingProvider: string | null
   onClearCooldown: (provider: string) => void
 }) {
+  const hasCooldown = Boolean(item.quotaUntil || item.authUntil)
+  const lastUsedAt = parseTimestamp(item.lastUsed)
   return (
     <Stack gap="xs">
       <Row gap="sm" align="center" justify="between" wrap>
         <Row gap="xs" align="center" wrap>
           <Text weight="semibold">{item.provider}</Text>
+          <Badge tone={hasCooldown ? 'warning' : 'success'}>{hasCooldown ? 'Cooling down' : 'Ready'}</Badge>
           <Text muted size="sm">{item.dispatches} dispatches</Text>
+          {lastUsedAt !== null ? (
+            <Row gap="xs" align="center">
+              <Text muted size="sm">Last used</Text>
+              <RelativeTime at={lastUsedAt} muted />
+            </Row>
+          ) : null}
           {item.quotaUntil ? <Badge tone="warning">Quota until {item.quotaUntil}</Badge> : null}
           {item.authUntil ? <Badge tone="danger">Auth until {item.authUntil}</Badge> : null}
         </Row>
@@ -132,7 +158,7 @@ function CooldownRow({
           disabled={clearingProvider === item.provider}
           onPress={() => onClearCooldown(item.provider)}
         >
-          Clear Cooldown
+          {clearingProvider === item.provider ? 'Clearing...' : 'Clear Cooldown'}
         </Button>
       </Row>
       {item.authError ? <Text tone="danger" size="sm">{item.authError}</Text> : null}
@@ -141,11 +167,25 @@ function CooldownRow({
 }
 
 export function UsageTab({
-  usage, ledger, filter, loading, clearingProvider, onRefresh, onClearCooldown, onFilterChange,
+  usage, ledger, filter, sinceDraft, showUninstalled = false, cooldownMessage,
+  loading, clearingProvider, onRefresh, onClearCooldown, onFilterChange,
+  onSinceDraftChange, onToggleShowUninstalled,
 }: UsageTabProps) {
-  const accounts = usage?.accounts ?? []
+  const allAccounts = usage?.accounts ?? []
+  const visibleAccounts = showUninstalled
+    ? allAccounts
+    : allAccounts.filter((account) => account.installed !== false)
+  const hiddenCount = allAccounts.length - visibleAccounts.length
   const cooldowns = usage?.cooldowns ?? []
   const ledgerRows = ledger?.rows ?? []
+  const effectiveSince = sinceDraft !== undefined ? sinceDraft : (filter.since ?? '')
+  const trimmedSince = effectiveSince.trim()
+  const sinceInvalid = trimmedSince.length > 0 && !DATE_RE.test(trimmedSince)
+
+  const applySince = () => {
+    if (sinceInvalid) return
+    onFilterChange(buildCleanFilter(filter.role, trimmedSince || undefined))
+  }
 
   return (
     <Stack gap="md">
@@ -153,9 +193,18 @@ export function UsageTab({
         <Text muted size="sm">
           {usage ? `Quota threshold: ${usage.thresholdPercent}%` : 'Provider usage and model ledger'}
         </Text>
-        <Button size="sm" variant="outline" icon="refresh" disabled={loading} onPress={onRefresh}>
-          Refresh
-        </Button>
+        <Row gap="sm" align="center" wrap>
+          {onToggleShowUninstalled ? (
+            <Switch
+              label="Show uninstalled"
+              checked={showUninstalled}
+              onChange={onToggleShowUninstalled}
+            />
+          ) : null}
+          <Button size="sm" variant="outline" icon="refresh" disabled={loading} onPress={onRefresh}>
+            Refresh
+          </Button>
+        </Row>
       </Row>
 
       {loading && !usage && !ledger ? <Spinner label="Loading usage" /> : null}
@@ -167,11 +216,17 @@ export function UsageTab({
       ) : null}
 
       <Card title="Subscription Quota">
-        {accounts.length === 0 ? (
-          <EmptyState title="No subscription quota data" description="No provider account usage was reported." />
+        {visibleAccounts.length === 0 ? (
+          <EmptyState
+            title="No subscription quota data"
+            description={hiddenCount > 0 ? `${hiddenCount} uninstalled provider(s) hidden.` : 'No provider account usage was reported.'}
+          />
         ) : (
           <Stack gap="md">
-            {accounts.map((account) => (
+            {hiddenCount > 0 ? (
+              <Text muted size="sm">{hiddenCount} uninstalled provider(s) hidden. Enable "Show uninstalled" to view all.</Text>
+            ) : null}
+            {visibleAccounts.map((account) => (
               <AccountQuotaCard key={`${account.provider}:${account.agent}`} account={account} />
             ))}
           </Stack>
@@ -179,39 +234,72 @@ export function UsageTab({
       </Card>
 
       <Card title="Dispatch Cooldowns">
-        {cooldowns.length === 0 ? (
-          <EmptyState title="No dispatch cooldowns" description="No provider cooldown entries are active." />
-        ) : (
-          <Stack gap="md">
-            {cooldowns.map((item) => (
-              <CooldownRow
-                key={item.provider}
-                item={item}
-                clearingProvider={clearingProvider}
-                onClearCooldown={onClearCooldown}
-              />
-            ))}
-          </Stack>
-        )}
+        <Stack gap="sm">
+          {cooldownMessage ? <Text size="sm" tone="accent">{cooldownMessage}</Text> : null}
+          {cooldowns.length === 0 ? (
+            <EmptyState title="No dispatch history yet" description="Provider dispatch counts and cooldowns appear here after running tickets." />
+          ) : (
+            <Stack gap="md">
+              {cooldowns.map((item) => (
+                <CooldownRow
+                  key={item.provider}
+                  item={item}
+                  clearingProvider={clearingProvider}
+                  onClearCooldown={onClearCooldown}
+                />
+              ))}
+            </Stack>
+          )}
+        </Stack>
       </Card>
 
       <Card title="Model Ledger">
         <Stack gap="md">
           {ledger?.error ? <Text tone="danger">{ledger.error}</Text> : null}
-          <Row gap="sm" align="end" wrap>
+          <Grid columns={2} gap="sm">
             <Select
               label="Role"
               value={filter.role ?? 'all'}
               options={ROLE_OPTIONS}
-              onChange={(value) => onFilterChange({ ...filter, role: parseLedgerRole(value) })}
+              onChange={(value) => onFilterChange(buildCleanFilter(parseLedgerRole(value), filter.since))}
             />
             <Input
               label="Since"
               placeholder="YYYY-MM-DD"
-              value={filter.since ?? ''}
-              onChange={(value) => onFilterChange({ ...filter, since: value.trim() ? value : undefined })}
+              value={effectiveSince}
+              invalid={sinceInvalid}
+              onChange={(value) => {
+                if (onSinceDraftChange) {
+                  onSinceDraftChange(value)
+                  if (!value.trim() && filter.since) onFilterChange(buildCleanFilter(filter.role, undefined))
+                } else {
+                  const trimmed = value.trim()
+                  if (!trimmed || DATE_RE.test(trimmed)) {
+                    onFilterChange(buildCleanFilter(filter.role, trimmed || undefined))
+                  }
+                }
+              }}
+              onSubmit={applySince}
             />
-          </Row>
+          </Grid>
+          {onSinceDraftChange ? (
+            <Row gap="xs" align="center" wrap>
+              <Button size="xs" variant="outline" disabled={sinceInvalid} onPress={applySince}>Apply Date</Button>
+              {trimmedSince ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onPress={() => {
+                    onSinceDraftChange('')
+                    onFilterChange(buildCleanFilter(filter.role, undefined))
+                  }}
+                >
+                  Clear Date
+                </Button>
+              ) : null}
+              {sinceInvalid ? <Text size="xs" tone="danger">Use YYYY-MM-DD format</Text> : null}
+            </Row>
+          ) : null}
           {ledgerRows.length === 0 ? (
             <EmptyState title="No ledger runs" description="No model runs match the current filter." />
           ) : (

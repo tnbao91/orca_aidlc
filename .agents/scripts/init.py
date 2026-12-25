@@ -1,4 +1,4 @@
-"""aidlc init: start a project from the Express AI-DLC template in one command, and check this machine.
+"""aidlc init: start a project from the Orca AI-DLC template in one command, and check this machine.
 
     curl -fsSL https://raw.githubusercontent.com/tnbao91/orca_aidlc/main/.agents/scripts/init.py | python3 - ~/my-game
     python3 .agents/scripts/init.py ~/my-game        # the same from a clone of the template
@@ -410,7 +410,7 @@ def create_github(root: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="init.py", description="Start a project from the Express AI-DLC template, or check this machine")
+    parser = argparse.ArgumentParser(prog="init.py", description="Start a project from the Orca AI-DLC template, or check this machine")
     parser.add_argument("folder", nargs="?", help="The new project's folder (with --add: the existing project; with --check: default .)")
     parser.add_argument("--add", action="store_true", help="Add the template to a project that already has files; never overwrites them")
     parser.add_argument("--check", action="store_true", help="Only check tools, agents and models for the project in FOLDER")
@@ -467,7 +467,7 @@ def main() -> None:
             say(f"         {c}")
         say("[Init] Merge them by hand (AGENTS.md is the Lead's instructions), delete the .upgrade-new files, then commit.")
         sys.exit(EXIT_CONFLICT)
-    committed = commit(root, "chore: add Express AI-DLC from template " + tpl.commit[:12])
+    committed = commit(root, "chore: add Orca AI-DLC from template " + tpl.commit[:12])
     say("")
     rep, changes = run_checks(root, not args.no_fix)
     if changes:

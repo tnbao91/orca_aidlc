@@ -53,6 +53,7 @@ export type ProviderAccountUsage = {
   maxPercent: number | null
   windows: UsageWindow[]
   signedIn: boolean
+  installed?: boolean
   error: string | null
 }
 
@@ -132,7 +133,14 @@ export type RoutingData = {
   record_keep_runs: number
 }
 
-export type InstalledAgentInfo = { id: string; name: string; models: string[] }
+export type InstalledModelInfo = { id: string; label: string; efforts: string[] }
+
+export type InstalledAgentInfo = {
+  id: string
+  name: string
+  models: string[]
+  modelDetails?: InstalledModelInfo[]
+}
 
 export type RoutingSnapshot = {
   routing: RoutingData | null

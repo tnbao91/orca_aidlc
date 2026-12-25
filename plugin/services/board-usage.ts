@@ -54,8 +54,8 @@ function emptyCounts(): Record<BoardColumn, number> {
 
 function workspaceGuardError(workspace: WorkspaceSnapshot): string | null {
   if (!workspace.path) return 'No active workspace path.'
-  if (!workspace.isLocal) return 'Express AI-DLC scripts require a local workspace.'
-  if (!workspace.hasAidlc) return 'Active workspace does not have Express AI-DLC initialized.'
+  if (!workspace.isLocal) return 'Orca AI-DLC scripts require a local workspace.'
+  if (!workspace.hasAidlc) return 'Active workspace does not have Orca AI-DLC initialized.'
   return null
 }
 
@@ -171,10 +171,44 @@ function bucketLabel(bucket: UnknownRecord): string {
   return group ?? name ?? 'bucket'
 }
 
+const RATE_LIMIT_TO_INSTALLED_AGENT: Record<string, string> = {
+  claude: 'claude',
+  codex: 'codex',
+  antigravity: 'antigravity',
+  opencodeGo: 'opencode',
+  opencode: 'opencode',
+  gemini: 'gemini',
+  kimi: 'kimi',
+  minimax: 'minimax',
+  grok: 'grok',
+  zcode: 'zcode',
+  muse: 'muse',
+  deepseek: 'deepseek',
+  mistralVibe: 'mistral',
+  copilot: 'copilot',
+}
+
+function parseInstalledAgentIds(stdout: string): Set<string> | null {
+  const parsed = safeJsonParse<unknown>(stdout)
+  if (!parsed.ok || !isRecord(parsed.value)) return null
+  const raw = parsed.value.result
+  const list = isRecord(raw) && Array.isArray(raw.agents) ? raw.agents : Array.isArray(raw) ? raw : null
+  if (!list) return null
+  const ids = new Set<string>()
+  for (const item of list) {
+    if (isRecord(item)) {
+      const id = asNonEmptyString(item.id)
+      if (id) ids.add(id.toLowerCase())
+    }
+  }
+  return ids
+}
+
 export function parseOrcaAccountUsage(
   stdout: string,
   thresholdPercent: number,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  installedAgentIds?: ReadonlySet<string> | null
 ): ProviderAccountUsage[] {
   const parsed = safeJsonParse<unknown>(stdout)
   if (!parsed.ok || !isRecord(parsed.value) || !isRecord(parsed.value.result)) return []
@@ -216,12 +250,15 @@ export function parseOrcaAccountUsage(
     }
     const maxPercent = windows.length > 0 ? Math.max(...windows.map((w) => w.percent)) : null
     const error = limitError ?? (notSignedInByDefault ? `${agent}: not signed in` : null)
+    const mappedAgent = (RATE_LIMIT_TO_INSTALLED_AGENT[agent] ?? agent).toLowerCase()
+    const installed = installedAgentIds ? installedAgentIds.has(mappedAgent) : true
     accounts.push({
       provider: AGENT_PROVIDER_MAP[agent] ?? agent,
       agent,
       maxPercent,
       windows,
       signedIn: !notSignedInByError && !notSignedInByDefault,
+      installed,
       error,
     })
   }
@@ -275,14 +312,16 @@ export async function loadUsage(
 ): Promise<UsageSnapshot> {
   const thresholdPercent = readQuotaThreshold(workspace)
   const localCwd = workspace.path && workspace.isLocal ? workspace.path : undefined
-  const [accountRes, commonDir] = await Promise.all([
+  const [accountRes, installedRes, commonDir] = await Promise.all([
     runner('orca', ['account', 'list', '--json'], localCwd ? { cwd: localCwd } : undefined),
+    runner('orca', ['agent', 'installed', '--json'], localCwd ? { cwd: localCwd } : undefined),
     localCwd ? resolveGitCommonDir(localCwd, runner) : Promise.resolve(null),
   ])
+  const installedIds = installedRes.ok ? parseInstalledAgentIds(installedRes.stdout) : null
   const now = nowMs()
   return {
     thresholdPercent,
-    accounts: accountRes.ok ? parseOrcaAccountUsage(accountRes.stdout, thresholdPercent, now) : [],
+    accounts: accountRes.ok ? parseOrcaAccountUsage(accountRes.stdout, thresholdPercent, now, installedIds) : [],
     cooldowns: commonDir ? readCooldowns(commonDir) : [],
     updatedAt: new Date(now).toISOString(),
     error: accountRes.ok ? null : (accountRes.stderr || accountRes.stdout || 'Failed to read Orca account usage.').trim(),
@@ -298,7 +337,8 @@ export async function clearProviderCooldown(
   if (guardError || !workspace.path) return { ok: false, output: guardError ?? 'No active workspace path.' }
   if (!PROVIDER_RE.test(provider)) return { ok: false, output: `Invalid provider name: ${provider}` }
   const res = await runner('python3', ['.agents/scripts/dispatch.py', '--clear-cooldown', provider], { cwd: workspace.path })
-  return { ok: res.ok, output: (res.stdout + res.stderr).trim() }
+  const text = (res.stdout + res.stderr).trim()
+  return { ok: res.ok, output: text || (res.ok ? `Cleared cooldown for ${provider}.` : `Failed to clear cooldown for ${provider}.`) }
 }
 
 export async function loadModelLedger(

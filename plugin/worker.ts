@@ -80,7 +80,7 @@ export async function resolveWorkspaceSnapshot(
   const notice = !isLocal
     ? 'Remote/WSL workspace: local AI-DLC file operations are disabled'
     : !hasAidlc
-      ? 'This workspace is not initialized with Express AI-DLC'
+      ? 'This workspace is not initialized with Orca AI-DLC'
       : null
 
   return { workspaceId, name, branch, path: workspacePath, hostId, isLocal, hasAidlc, notice }
@@ -92,7 +92,7 @@ async function updateStatusBarNeutral(orca: OrcaWorkerApi, ws: WorkspaceSnapshot
       id: 'aidlc-status',
       text: 'AI-DLC',
       tone: 'neutral',
-      tooltip: ws.notice ?? 'Express AI-DLC',
+      tooltip: ws.notice ?? 'Orca AI-DLC',
     })
   } catch {
     return
@@ -106,10 +106,10 @@ export async function refreshStatusBarAndAlerts(
 ): Promise<void> {
   let text = 'AI-DLC'
   let tone: 'neutral' | 'accent' | 'success' | 'warning' = 'neutral'
-  let tooltip = board.workspace.notice ?? 'Express AI-DLC'
+  let tooltip = board.workspace.notice ?? 'Orca AI-DLC'
 
   if (board.workspace.hasAidlc) {
-    const label = board.workspace.name || 'Express AI-DLC'
+    const label = board.workspace.name || 'Orca AI-DLC'
     if (board.counts.needs_you > 0) {
       text = `AI-DLC: ${board.counts.needs_you} needs you`
       tone = 'warning'
@@ -118,6 +118,10 @@ export async function refreshStatusBarAndAlerts(
       text = `AI-DLC: ${board.counts.running} running`
       tone = 'accent'
       tooltip = `${label}: ${board.counts.running} running`
+    } else if (board.tickets.length === 0) {
+      text = 'AI-DLC: ready'
+      tone = 'neutral'
+      tooltip = `${label}: no tickets`
     } else {
       text = `AI-DLC: ${board.counts.done}/${board.tickets.length} done`
       tone = 'success'
@@ -138,7 +142,7 @@ export async function refreshStatusBarAndAlerts(
     alertedKeys.add(key)
     const message = `${ticket.id} is ${ticket.status}`
     try {
-      await orca.host.call('notifications.show', { title: 'Express AI-DLC', body: message })
+      await orca.host.call('notifications.show', { title: 'Orca AI-DLC', body: message })
     } catch {
       void 0
     }
@@ -273,11 +277,15 @@ export function createActivate(overrides?: Partial<WorkerDeps>): (orca: OrcaWork
     track(
       orca.commands.register('express-aidlc.openPanel', async () => {
         const ws = await resolveWorkspaceSnapshot(orca, deps)
-        if (!ws.workspaceId && !ws.name) return 'Express AI-DLC: No focused workspace'
-        if (!ws.hasAidlc) return `Express AI-DLC (${ws.name}): ${ws.notice ?? 'Not initialized'}`
-        return `Express AI-DLC (${ws.name}): ready`
+        await refreshIfAidlc(ws, true)
+        if (!ws.workspaceId && !ws.name) return 'Orca AI-DLC: No focused workspace'
+        if (!ws.hasAidlc) return `Orca AI-DLC (${ws.name}): ${ws.notice ?? 'Not initialized'}`
+        return `Orca AI-DLC (${ws.name}): ready`
       })
     )
+    void resolveWorkspaceSnapshot(orca, deps)
+      .then((ws) => refreshIfAidlc(ws, true))
+      .catch(() => void 0)
   }
 }
 

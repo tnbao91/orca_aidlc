@@ -196,7 +196,7 @@ class InitTest(unittest.TestCase):
         self.assertIn(".agents/handoff_*.md", ignore)
         self.assertEqual(ignore.count(".env"), 1)
         self.assertTrue((self.proj / "AGENTS.md").is_file())
-        self.assertEqual(git(self.proj, "log", "-1", "--format=%s").split(" ")[0:3], ["chore:", "add", "Express"])
+        self.assertEqual(git(self.proj, "log", "-1", "--format=%s").split(" ")[0:3], ["chore:", "add", "Orca"])
         self.assertEqual(git(self.proj, "status", "--porcelain"), "")
 
     def test_add_with_own_agents_md_stops_before_commit(self):

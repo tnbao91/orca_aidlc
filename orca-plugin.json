@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "express-aidlc",
-  "name": "Express AI-DLC",
+  "name": "Orca AI-DLC",
   "version": "0.1.0",
-  "description": "Manage Express AI-DLC board, provider usage, routing, inbox, and upgrades inside Orca.",
+  "description": "Manage Orca AI-DLC board, provider usage, routing, inbox, and upgrades inside Orca.",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -14,7 +14,7 @@
     "panels": [
       {
         "id": "express-aidlc",
-        "title": "Express AI-DLC",
+        "title": "Orca AI-DLC",
         "icon": "layers",
         "entry": "plugin/panel.tsx",
         "ui": "components"
@@ -23,7 +23,7 @@
     "commands": [
       {
         "id": "express-aidlc.openPanel",
-        "title": "Open Express AI-DLC"
+        "title": "Open Orca AI-DLC"
       }
     ],
     "statusBarItems": [
@@ -32,7 +32,7 @@
         "text": "AI-DLC",
         "icon": "layers",
         "tone": "neutral",
-        "tooltip": "Express AI-DLC status",
+        "tooltip": "Orca AI-DLC status",
         "command": "express-aidlc.openPanel"
       }
     ],

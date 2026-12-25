@@ -201,7 +201,7 @@ describe('worker async ops jobs, events, commands, and service delegation', () =
 
     await worker.emit('workspace.changed', { context: LOCAL_CTX })
     assert.ok(worker.posts.some((p) => p.event === 'workspace.updated'))
-    assert.equal(await worker.command('express-aidlc.openPanel'), 'Express AI-DLC (app): ready')
+    assert.equal(await worker.command('express-aidlc.openPanel'), 'Orca AI-DLC (app): ready')
 
     await worker.request('usage.load')
     await worker.request('usage.clearCooldown', { provider: 'openai' })

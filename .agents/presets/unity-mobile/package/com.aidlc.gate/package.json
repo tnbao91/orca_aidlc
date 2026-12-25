@@ -2,6 +2,6 @@
   "name": "com.aidlc.gate",
   "version": "0.1.0",
   "displayName": "AI-DLC Gate",
-  "description": "Editor helpers for the Express AI-DLC unity-mobile gate: scene and prefab scan, player builds. Installed by .agents/presets/unity-mobile/tools/gate.py --install; do not edit by hand.",
+  "description": "Editor helpers for the Orca AI-DLC unity-mobile gate: scene and prefab scan, player builds. Installed by .agents/presets/unity-mobile/tools/gate.py --install; do not edit by hand.",
   "unity": "2022.3"
 }
