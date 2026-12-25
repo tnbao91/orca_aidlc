@@ -1,6 +1,6 @@
 {
   "manifestVersion": 2,
-  "id": "express-aidlc",
+  "id": "aidlc",
   "name": "Orca AI-DLC",
   "version": "0.1.0",
   "description": "Manage Orca AI-DLC board, provider usage, routing, inbox, and upgrades inside Orca.",
@@ -13,7 +13,7 @@
   "contributes": {
     "panels": [
       {
-        "id": "express-aidlc",
+        "id": "aidlc",
         "title": "Orca AI-DLC",
         "icon": "layers",
         "entry": "plugin/panel.tsx",
@@ -22,7 +22,7 @@
     ],
     "commands": [
       {
-        "id": "express-aidlc.openPanel",
+        "id": "aidlc.openPanel",
         "title": "Open Orca AI-DLC"
       }
     ],
@@ -33,7 +33,7 @@
         "icon": "layers",
         "tone": "neutral",
         "tooltip": "Orca AI-DLC status",
-        "command": "express-aidlc.openPanel"
+        "command": "aidlc.openPanel"
       }
     ],
     "events": [

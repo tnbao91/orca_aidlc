@@ -276,7 +276,7 @@ export function createActivate(overrides?: Partial<WorkerDeps>): (orca: OrcaWork
       })
     )
     track(
-      orca.commands.register('express-aidlc.openPanel', async () => {
+      orca.commands.register('aidlc.openPanel', async () => {
         const ws = await resolveWorkspaceSnapshot(orca, deps)
         await refreshIfAidlc(ws, true)
         if (!ws.workspaceId && !ws.name) return 'Orca AI-DLC: No focused workspace'

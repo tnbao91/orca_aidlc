@@ -146,7 +146,7 @@ class UpgradeTest(unittest.TestCase):
 
     def test_skips_orca_plugin_files(self):
         self.commit_tpl({
-            "orca-plugin.json": '{"id":"express-aidlc"}\n',
+            "orca-plugin.json": '{"id":"aidlc"}\n',
             "tsconfig.json": "{}\n",
             "plugin/worker.ts": "export default function activate() {}\n",
         }, "v2-plugin")
