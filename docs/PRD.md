@@ -1,5 +1,5 @@
 # PRODUCT / GAME REQUIREMENTS DOCUMENT (PRD / GDD)
-- **Version:** `v1.3`
+- **Version:** `v1.4`
 - **Status:** `DRAFT`
 
 ## 1. Overview & Core Objectives
@@ -21,3 +21,6 @@ Users can approve, defer, reject or discuss a proposal, approve a rule or visual
 
 ## Model Ledger
 Replace Usage with a dedicated Model Ledger tab. Preserve Board cooldowns. Compare roles, implementation and audit outcomes, time, token usage and reported costs with coverage, and inspect per-ticket attempts. Never treat missing cost as zero.
+
+## Worker lifecycle
+Check worker health after 60 seconds. Keep healthy workers active and confirm failed worker cleanup before switching providers.

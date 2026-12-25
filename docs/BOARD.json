@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.3",
-  "arch_version": "v1.3",
+  "prd_version": "v1.4",
+  "arch_version": "v1.4",
   "tickets": [
     {
       "id": "T-01",
@@ -51,14 +51,27 @@
       "visual_review": "NOT_REQUIRED"
     },
     {
-      "id": "T-05",
-      "title": "Interactive Inbox and dedicated Model Ledger tab replacing Usage",
+      "id": "T-HOTFIX-01",
+      "title": "Check worker health at 60 seconds and stop failed workers before fallback",
       "status": "PENDING",
       "depends_on": [
         "T-04"
       ],
-      "prd_version": "v1.3",
-      "arch_version": "v1.3",
+      "prd_version": "v1.4",
+      "arch_version": "v1.4",
+      "complexity": "HIGH",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-05",
+      "title": "Interactive Inbox and dedicated Model Ledger tab replacing Usage",
+      "status": "PENDING",
+      "depends_on": [
+        "T-HOTFIX-01"
+      ],
+      "prd_version": "v1.4",
+      "arch_version": "v1.4",
       "complexity": "MEDIUM",
       "risk": "MEDIUM",
       "visual_review": "REQUIRED"

@@ -1,5 +1,5 @@
 # SYSTEM ARCHITECTURE
-- **Version:** `v1.3`
+- **Version:** `v1.4`
 
 ## 1. Tech Stack & Approved Dependencies
 - **Language / Framework:** [e.g., TypeScript strict, React / Next.js / Phaser]
@@ -32,3 +32,6 @@ Keep a locked durable queue scoped to Git workspace and branch, bind to a verifi
 
 ## Model Ledger
 Use deduplicated local dispatch records and exact worker attribution for optional Codex usage. Keep prompts private and avoid guessing price. Match implementation audits by session, ticket, chronological attempt and implementer before filtering. Preserve legacy summary support.
+
+## Worker lifecycle
+Verify Orca dispatch and terminal ownership before stopping or releasing a worker. Reuse existing dispatch decisions, locks, cooldowns and audit gates.
