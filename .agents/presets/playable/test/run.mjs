@@ -306,7 +306,7 @@ if (RUNTIME) {
     });
 
     await test('runtime R8: a play-area tap that opens the store fails', async () => {
-        expectFinding(await runtimeRun('rt_r8_area', { patches: [["if (inside(p, ctaRect()) || state.phase !== 'play') return;", "if (inside(p, ctaRect()) || state.phase !== 'play') return;\n    bridge.cta();"]] }), 'FAIL', 'R8', 'play area');
+        expectFinding(await runtimeRun('rt_r8_area', { patches: [["if (state.downOnCta || state.phase !== 'play') return;", "if (state.downOnCta || state.phase !== 'play') return;\n    bridge.cta();"]] }), 'FAIL', 'R8', 'play area');
     });
 
     await test('runtime R8: a delayed store call fails', async () => {

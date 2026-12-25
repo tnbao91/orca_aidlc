@@ -37,7 +37,8 @@ function ctaRect() {
     }
     if (!state.touched) return null;
     const w = 150;
-    return { x: (state.w - w) / 2, y: state.h * 0.78, w, h: 48 };
+    const h = 48;
+    return { x: (state.w - w) / 2, y: Math.min(state.h * 0.78, state.h * 0.88 - h), w, h };
 }
 
 function scoreRect() {

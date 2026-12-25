@@ -243,7 +243,7 @@ async function networkFlow(browser, engineName, network, html, spec, opts, out) 
                 await page.setViewportSize(vp);
                 await sleep(250);
                 s = await state(page);
-                for (const v of safeZoneViolations(s.rects, s.vw, s.vh)) out.push(finding('FAIL', 'R9', label, `${vp.name} (play): ${v}`));
+                for (const v of safeZoneViolations(s.rects, s.vw, s.vh)) out.push(finding('FAIL', 'R9', label, `${vp.width}x${vp.height} (play): ${v}`));
             }
             await page.setViewportSize(VIEWPORTS[0]);
             await page.evaluate(() => window.__playable.skipToEnd());
