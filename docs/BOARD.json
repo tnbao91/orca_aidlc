@@ -27,7 +27,7 @@
     {
       "id": "T-03",
       "title": "Worker services for routing editor, inbox decisions, and setup/upgrade/bisect ops",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": ["T-01"],
       "prd_version": "v1.1",
       "arch_version": "v1.1",
