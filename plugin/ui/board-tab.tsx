@@ -86,13 +86,12 @@ function extractCleanModelId(row: ModelLedgerRow): string {
 
 function toLedgerTableRow(row: ModelLedgerRow): TableRow {
   const modelId = extractCleanModelId(row)
-  const label = row.agent && modelId !== row.agent ? `${row.agent} · ${modelId}` : (row.agent || modelId)
   const errCount = Object.values(row.problems).reduce((sum, n) => sum + (n > 0 ? n : 0), 0)
   const pf = `${row.implPassed}/${row.implFailed} · ${row.auditPassed}/${row.auditFailed}`
   return {
     key: `${row.provider}:${row.agent}:${row.model}`,
     cells: {
-      model: label,
+      model: modelId,
       runs: row.runs,
       pf: errCount > 0 ? `${pf} (!${errCount})` : pf,
       median: formatDuration(row.medianSeconds),
