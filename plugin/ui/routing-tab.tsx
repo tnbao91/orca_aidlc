@@ -27,6 +27,7 @@ export type RoutingTabProps = {
   onChangeConfigDraft?: (next: OrcaConfigData) => void
   onChangeNumericDraft?: (key: string, value: string) => void
   onChangeAddModelForm?: (next: AddModelFormState) => void
+  onSyncNotice?: (message: string) => void
   onSave: () => void
   onReload: () => void
 }
@@ -43,11 +44,11 @@ const AGENT_TO_PROVIDER: Record<string, string> = {
 }
 
 const CATALOG_COLUMNS: readonly TableColumn[] = [
-  { key: 'agent', label: 'Agent' },
-  { key: 'provider', label: 'Provider' },
-  { key: 'tier', label: 'Tier', align: 'end' },
-  { key: 'model', label: 'Model' },
-  { key: 'installed', label: 'Installed' },
+  { key: 'agent', label: 'Agent', width: 'xs' },
+  { key: 'provider', label: 'Provider', width: 'sm' },
+  { key: 'tier', label: 'Tier', align: 'end', width: 'xs' },
+  { key: 'model', label: 'Model', width: 'auto', minWidth: 'md' },
+  { key: 'installed', label: 'Installed', width: 'xs' },
 ]
 
 function toggleProviderGroup(draft: RoutingData, provider: string): RoutingData {
@@ -113,10 +114,21 @@ function defaultAliasFromModel(modelId: string): string {
   return parts[parts.length - 1] ?? modelId.toLowerCase()
 }
 
+function inferTierFromModel(modelId: string): number {
+  const lower = modelId.toLowerCase()
+  if (lower.includes('fable') || lower.includes('astra') || lower.includes('carbon') || lower.includes('orchestrator')) return 1
+  if (lower.includes('opus') || lower.includes('sol') || lower.includes('neon')) return 2
+  if (lower.includes('sonnet') || lower.includes('terra') || lower.includes('hydrogen')) return 3
+  if (lower.includes('haiku') || lower.includes('luna') || lower.includes('helium') || lower.includes('mini') || lower.includes('flash')) return 4
+  return 2
+}
+
+const SYNC_AGENT_IDS = new Set(['claude', 'codex', 'antigravity'])
+
 export function RoutingTab({
   snapshot, draft, configDraft, numericDrafts, addModelForm,
   loading, saving, saveMessage,
-  onChangeDraft, onChangeConfigDraft, onChangeNumericDraft, onChangeAddModelForm,
+  onChangeDraft, onChangeConfigDraft, onChangeNumericDraft, onChangeAddModelForm, onSyncNotice,
   onSave, onReload,
 }: RoutingTabProps) {
   const effectiveConfig = configDraft ?? snapshot?.config ?? null
@@ -160,19 +172,62 @@ export function RoutingTab({
     if (!draft || !effectiveConfig || !onChangeConfigDraft) return
     const nextAgents: Record<string, AgentConfigEntry> = { ...effectiveConfig.agents }
     const nextCatalog: CatalogEntry[] = []
+    const existingModelKeys = new Set<string>()
+    let removed = 0
     for (const entry of draft.catalog) {
       const cfg = nextAgents[entry.agent]
-      if (!cfg) continue
+      if (!cfg) {
+        removed += 1
+        continue
+      }
       const inst = installedList.find((item) => item.id === cfg.orca_agent)
-      if (!inst || !inst.models.includes(cfg.model)) continue
+      if (!inst || !inst.models.includes(cfg.model)) {
+        removed += 1
+        continue
+      }
       const detail = getLiveModelsForAgent(inst).find((m) => m.id === cfg.model)
       if (detail && detail.efforts.length > 0) {
         nextAgents[entry.agent] = { ...cfg, efforts: detail.efforts }
       }
+      existingModelKeys.add(`${cfg.orca_agent}:${cfg.model}`)
       nextCatalog.push(entry)
     }
+    const nextProviders = { ...draft.providers }
+    const nextSub = [...draft.provider_groups.subscription]
+    const nextPayg = [...draft.provider_groups.payg]
+    let added = 0
+    for (const inst of installedWithModels) {
+      if (!SYNC_AGENT_IDS.has(inst.id)) continue
+      const provider = AGENT_TO_PROVIDER[inst.id] ?? inst.id
+      if (!(provider in nextProviders)) nextProviders[provider] = true
+      if (!nextSub.includes(provider) && !nextPayg.includes(provider)) nextSub.push(provider)
+      for (const detail of getLiveModelsForAgent(inst)) {
+        const key = `${inst.id}:${detail.id}`
+        if (existingModelKeys.has(key)) continue
+        let alias = defaultAliasFromModel(detail.id)
+        if (alias in nextAgents) alias = detail.id.toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+        nextAgents[alias] = {
+          provider,
+          orca_agent: inst.id,
+          model: detail.id,
+          efforts: detail.efforts.length > 0 ? detail.efforts : ['low', 'medium', 'high'],
+        }
+        nextCatalog.push({ agent: alias, provider, tier: inferTierFromModel(detail.id) })
+        existingModelKeys.add(key)
+        added += 1
+      }
+    }
+    nextCatalog.sort((a, b) => a.tier - b.tier || a.provider.localeCompare(b.provider) || a.agent.localeCompare(b.agent))
     onChangeConfigDraft({ ...effectiveConfig, agents: nextAgents })
-    onChangeDraft({ ...draft, catalog: nextCatalog })
+    onChangeDraft({
+      ...draft,
+      providers: nextProviders,
+      provider_groups: { subscription: nextSub, payg: nextPayg },
+      catalog: nextCatalog,
+    })
+    if (onSyncNotice) {
+      onSyncNotice(`Synced latest models (+${added} added, -${removed} removed). Click Save Routing to apply.`)
+    }
   }
 
   const handleAddLiveModel = () => {
@@ -241,16 +296,17 @@ export function RoutingTab({
                   const nextGroup = group === 'subscription' ? 'payg' : 'subscription'
                   return (
                     <Row key={provider} gap="sm" align="center" justify="between" wrap>
-                      <Switch
-                        label={provider}
-                        checked={enabled}
-                        onChange={(checked) => onChangeDraft({ ...draft, providers: { ...draft.providers, [provider]: checked } })}
-                      />
-                      <Row gap="xs" align="center">
+                      <Text weight="semibold">{provider}</Text>
+                      <Row gap="sm" align="center" wrap>
                         <Badge tone={group === 'subscription' ? 'accent' : 'warning'}>{group}</Badge>
                         <Button size="xs" variant="outline" onPress={() => onChangeDraft(toggleProviderGroup(draft, provider))}>
                           Move to {nextGroup}
                         </Button>
+                        <Switch
+                          label={provider}
+                          checked={enabled}
+                          onChange={(checked) => onChangeDraft({ ...draft, providers: { ...draft.providers, [provider]: checked } })}
+                        />
                       </Row>
                     </Row>
                   )
@@ -265,7 +321,7 @@ export function RoutingTab({
                 <Row gap="xs" align="center" justify="between" wrap>
                   <Text size="sm" muted>Detected {installedWithModels.reduce((sum, a) => sum + a.models.length, 0)} live model(s) from {installedWithModels.length} installed CLI(s)</Text>
                   <Button size="xs" variant="outline" icon="refresh" onPress={handleSyncModels}>
-                    Sync Efforts & Remove Missing
+                    Sync Latest Models
                   </Button>
                 </Row>
               ) : null}

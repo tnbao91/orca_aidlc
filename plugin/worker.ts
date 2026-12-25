@@ -66,9 +66,10 @@ export async function resolveWorkspaceSnapshot(
       (context.branch ? workspaces.find((w) => w.branch === context.branch) : undefined)
 
   const workspaceId = context.workspaceId ?? matched?.id ?? null
-  const name = context.displayName || matched?.name || ''
-  const branch = context.branch || matched?.branch || null
   const workspacePath = matched?.path ?? null
+  const repoName = matched?.project || (workspacePath ? path.basename(workspacePath) : '')
+  const name = repoName || context.displayName || matched?.name || ''
+  const branch = context.branch || matched?.branch || null
   const hostId = matched?.hostId ?? null
   const isLocal = isLocalHost(hostId, workspacePath)
   const hasAidlc =

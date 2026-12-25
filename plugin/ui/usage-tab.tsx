@@ -226,9 +226,30 @@ export function UsageTab({
             {hiddenCount > 0 ? (
               <Text muted size="sm">{hiddenCount} uninstalled provider(s) hidden. Enable "Show uninstalled" to view all.</Text>
             ) : null}
-            {visibleAccounts.map((account) => (
-              <AccountQuotaCard key={`${account.provider}:${account.agent}`} account={account} />
-            ))}
+            {(() => {
+              const withQuota = visibleAccounts.filter((a) => a.windows.length > 0)
+              const withoutQuota = visibleAccounts.filter((a) => a.windows.length === 0)
+              return (
+                <Stack gap="md">
+                  {withQuota.length > 0 ? (
+                    <Stack gap="md">
+                      <Text size="sm" weight="semibold">Active Quota ({withQuota.length})</Text>
+                      {withQuota.map((account) => (
+                        <AccountQuotaCard key={`${account.provider}:${account.agent}`} account={account} />
+                      ))}
+                    </Stack>
+                  ) : null}
+                  {withoutQuota.length > 0 ? (
+                    <Stack gap="md">
+                      <Text size="sm" weight="semibold" muted>No Quota Reported ({withoutQuota.length})</Text>
+                      {withoutQuota.map((account) => (
+                        <AccountQuotaCard key={`${account.provider}:${account.agent}`} account={account} />
+                      ))}
+                    </Stack>
+                  ) : null}
+                </Stack>
+              )
+            })()}
           </Stack>
         )}
       </Card>
