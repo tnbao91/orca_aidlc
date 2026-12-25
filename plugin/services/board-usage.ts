@@ -366,6 +366,7 @@ export async function loadModelLedger(
     if (!isRecord(rawRow)) continue
     const impl = isRecord(rawRow.implement) ? rawRow.implement : {}
     const audit = isRecord(rawRow.audit) ? rawRow.audit : {}
+    const review = isRecord(rawRow.review) ? rawRow.review : {}
     const problems: Record<string, number> = {}
     if (isRecord(rawRow.problems)) {
       for (const [key, val] of Object.entries(rawRow.problems)) {
@@ -384,6 +385,8 @@ export async function loadModelLedger(
       implFailed: asFiniteNumber(impl.failed) ?? 0,
       auditPassed: asFiniteNumber(audit.passed) ?? 0,
       auditFailed: asFiniteNumber(audit.failed) ?? 0,
+      reviewOk: asFiniteNumber(review.ok) ?? 0,
+      reviewNeedsWork: asFiniteNumber(review.needs_work) ?? 0,
       medianSeconds: asFiniteNumber(rawRow.median_s),
       problems,
     })

@@ -216,7 +216,8 @@ describe('loadModelLedger', () => {
     assert.deepEqual(receivedArgs, [['.agents/scripts/model_ledger.py', '--json', '--role', 'implement', '--since', '2026-12-01']])
     assert.deepEqual(res.rows, [{
       model: 'claude-sonnet (claude/sonnet)', agent: 'claude-sonnet', provider: 'anthropic', runs: 4,
-      implPassed: 3, implFailed: 1, auditPassed: 2, auditFailed: 0, medianSeconds: 42.5, problems: { quota: 1 },
+      implPassed: 3, implFailed: 1, auditPassed: 2, auditFailed: 0, reviewOk: 0, reviewNeedsWork: 0,
+      medianSeconds: 42.5, problems: { quota: 1 },
     }])
   })
 })
