@@ -16,7 +16,7 @@
     {
       "id": "T-02",
       "title": "Worker service for board, health, provider usage, cooldowns, and model ledger",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": ["T-01"],
       "prd_version": "v1.1",
       "arch_version": "v1.1",
