@@ -71,7 +71,7 @@
     {
       "id": "T-07",
       "title": "Main 5-tab panel shell, panel tests, and Orca plugin check scenarios",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": ["T-04", "T-05", "T-06"],
       "prd_version": "v1.1",
       "arch_version": "v1.1",
