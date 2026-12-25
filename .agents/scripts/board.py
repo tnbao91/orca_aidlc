@@ -78,15 +78,19 @@ def read_locks(common: Path) -> dict[str, dict]:
     for lock in [common / "aidlc-dispatch.lock", *sorted((common / "worktrees").glob("*/aidlc-dispatch.lock"))]:
         try:
             info = json.loads(lock.read_text("utf-8"))
-        except (OSError, ValueError):
+            if not isinstance(info, dict):
+                continue
+            pid = int(info.get("pid", 0) or 0)
+            since = float(info.get("started", 0) or 0)
+        except (OSError, ValueError, TypeError):
             continue
         stem = Path(str(info.get("handoff", ""))).stem.replace("handoff_", "", 1)
         if not stem:
             continue
         locks[stem] = {
             "role": str(info.get("role", "")),
-            "alive": pid_alive(int(info.get("pid", 0) or 0)),
-            "since": float(info.get("started", 0) or 0),
+            "alive": pid_alive(pid),
+            "since": since,
             "worktree": str(worktrees.get(lock.parent.resolve(), lock.parent)),
         }
     return locks
@@ -170,7 +174,10 @@ def collect(root: Path) -> dict:
                         "risk": str(t.get("risk", "")), "depends_on": [str(d) for d in t.get("depends_on", []) or []]}
     for name in sorted(set(states) | set(locks) | set(waiting)):
         session, tid = split_ticket(name)
-        e = entries.setdefault(tid, {"id": tid, "title": "", "board_status": "", "complexity": "", "risk": "", "depends_on": []})
+        key = tid
+        if key in entries and entries[key].get("session") and entries[key]["session"] != session:
+            key = f"{session}:{tid}"
+        e = entries.setdefault(key, {"id": tid, "title": "", "board_status": "", "complexity": "", "risk": "", "depends_on": []})
         e["session"] = session
         if name in states:
             e["state"] = states[name]["state"]

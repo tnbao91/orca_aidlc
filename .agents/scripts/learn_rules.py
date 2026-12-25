@@ -7,14 +7,22 @@ user's decision once they have answered. It never writes a rule itself.
 import argparse
 import datetime
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 from findings import REPEAT_TICKETS, ledger_path, read_ledger
 
-DECISIONS_FILE = Path("docs/learned_rules.json")
 DECISIONS = ("added", "dismissed")
+
+
+def decisions_file() -> Path:
+    try:
+        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL).strip()
+        return Path(top) / "docs" / "learned_rules.json"
+    except (subprocess.CalledProcessError, OSError):
+        return Path("docs/learned_rules.json")
 
 
 def suggestion(kind: str) -> str:
@@ -89,7 +97,7 @@ def print_report(groups: list[dict], min_tickets: int, hidden: int) -> None:
             print(f"   - {e['ticket']}: {e['text']}")
         print()
     if hidden:
-        print(f"{hidden} kind(s) already decided in {DECISIONS_FILE} are hidden; pass --all to show them.")
+        print(f"{hidden} kind(s) already decided in docs/learned_rules.json are hidden; pass --all to show them.")
 
 
 def main() -> None:
@@ -104,7 +112,8 @@ def main() -> None:
     parser.add_argument("--note", default="")
     args = parser.parse_args()
 
-    decisions = load_decisions(DECISIONS_FILE)
+    decisions_path = decisions_file()
+    decisions = load_decisions(decisions_path)
     if args.decide:
         if not args.decision:
             parser.error("--decide needs --decision added|dismissed")
@@ -116,9 +125,9 @@ def main() -> None:
             "at": datetime.date.today().isoformat(),
         })
         decisions["decisions"].sort(key=lambda d: d["kind"])
-        DECISIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        DECISIONS_FILE.write_text(json.dumps(decisions, indent=2) + "\n", encoding="utf-8")
-        print(f"Recorded '{args.decide}' as {args.decision} in {DECISIONS_FILE}. Commit it with the rule change.")
+        decisions_path.parent.mkdir(parents=True, exist_ok=True)
+        decisions_path.write_text(json.dumps(decisions, indent=2) + "\n", encoding="utf-8")
+        print(f"Recorded '{args.decide}' as {args.decision} in {decisions_path}. Commit it with the rule change.")
         return
 
     rows = read_ledger(args.ledger or ledger_path())
