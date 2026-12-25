@@ -85,6 +85,8 @@ export type ModelLedgerRow = {
   implFailed: number
   auditPassed: number
   auditFailed: number
+  reviewOk?: number
+  reviewNeedsWork?: number
   medianSeconds: number | null
   problems: Record<string, number>
 }
