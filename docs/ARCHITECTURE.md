@@ -25,3 +25,4 @@ Encode runtime boundaries directly into file names so both agents and linters en
 
 ## Template scheduler
 Use Python 3.10+ standard library, validated BOARD dependencies and isolated Git worktrees. Preserve dispatch locks and all approvals. Only the coordinator writes batch status. Persist recovery data under Git common dir. Retain context naming and URL comment rules.
+- For each new CLI or API, specify inputs, outputs, failure states and recovery steps in the handoff before review.
