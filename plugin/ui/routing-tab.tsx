@@ -20,6 +20,7 @@ export type RoutingTabProps = {
   configDraft?: OrcaConfigData | null
   numericDrafts?: Record<string, string>
   addModelForm?: AddModelFormState
+  removeAgent?: string
   loading: boolean
   saving: boolean
   saveMessage: string | null
@@ -27,6 +28,7 @@ export type RoutingTabProps = {
   onChangeConfigDraft?: (next: OrcaConfigData) => void
   onChangeNumericDraft?: (key: string, value: string) => void
   onChangeAddModelForm?: (next: AddModelFormState) => void
+  onChangeRemoveAgent?: (agent: string) => void
   onSyncNotice?: (message: string) => void
   onSave: () => void
   onReload: () => void
@@ -238,9 +240,9 @@ export function syncLatestModels(
 }
 
 export function RoutingTab({
-  snapshot, draft, configDraft, numericDrafts, addModelForm,
+  snapshot, draft, configDraft, numericDrafts, addModelForm, removeAgent,
   loading, saving, saveMessage,
-  onChangeDraft, onChangeConfigDraft, onChangeNumericDraft, onChangeAddModelForm, onSyncNotice,
+  onChangeDraft, onChangeConfigDraft, onChangeNumericDraft, onChangeAddModelForm, onChangeRemoveAgent, onSyncNotice,
   onSave, onReload,
 }: RoutingTabProps) {
   const effectiveConfig = configDraft ?? snapshot?.config ?? null
@@ -279,6 +281,27 @@ export function RoutingTab({
     : (liveModels[0]?.id ?? '')
   const selectedTier = addModelForm?.tier || '2'
   const aliasValue = addModelForm?.alias ?? ''
+  const selectedRemoveAgent = draft && draft.catalog.some((c) => c.agent === removeAgent)
+    ? (removeAgent ?? '')
+    : (draft?.catalog[0]?.agent ?? '')
+
+  const handleRemoveModel = () => {
+    if (!draft || !selectedRemoveAgent) return
+    const nextCatalog = draft.catalog.filter((c) => c.agent !== selectedRemoveAgent)
+    onChangeDraft({ ...draft, catalog: nextCatalog })
+    if (effectiveConfig && onChangeConfigDraft) {
+      const nextAgents: Record<string, AgentConfigEntry> = {}
+      for (const [k, v] of Object.entries(effectiveConfig.agents)) {
+        if (k !== selectedRemoveAgent) nextAgents[k] = v
+      }
+      const nextLead = effectiveConfig.defaultLead === selectedRemoveAgent
+        ? (nextCatalog[0]?.agent ?? '')
+        : effectiveConfig.defaultLead
+      onChangeConfigDraft({ defaultLead: nextLead, agents: nextAgents })
+    }
+    if (onChangeRemoveAgent) onChangeRemoveAgent(nextCatalog[0]?.agent ?? '')
+    if (onSyncNotice) onSyncNotice(`Removed '${selectedRemoveAgent}' from catalog. Click Save Routing to apply.`)
+  }
 
   const handleSyncModels = () => {
     if (!draft || !effectiveConfig || !onChangeConfigDraft) return
@@ -390,7 +413,32 @@ export function RoutingTab({
               {catalogRows.length === 0 ? (
                 <EmptyState title="Empty catalog" description="No agents are configured in the routing catalog." />
               ) : (
-                <Table label="Catalog" columns={CATALOG_COLUMNS} rows={catalogRows} />
+                <Stack gap="sm">
+                  <Table label="Catalog" columns={CATALOG_COLUMNS} rows={catalogRows} />
+                  {onChangeRemoveAgent ? (
+                    <Row gap="sm" align="end" wrap>
+                      <Select
+                        label="Remove Model"
+                        value={selectedRemoveAgent}
+                        options={draft.catalog.map((c) => ({
+                          value: c.agent,
+                          label: `${c.agent} (${c.provider} · T${c.tier})`,
+                        }))}
+                        onChange={onChangeRemoveAgent}
+                      />
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        tone="danger"
+                        icon="delete"
+                        disabled={!selectedRemoveAgent}
+                        onPress={handleRemoveModel}
+                      >
+                        Remove from Catalog
+                      </Button>
+                    </Row>
+                  ) : null}
+                </Stack>
               )}
               {onChangeConfigDraft && onChangeAddModelForm && installedWithModels.length > 0 ? (
                 <Stack gap="sm">

@@ -93,6 +93,37 @@ describe('RoutingTab', () => {
     await panel.unmount()
   })
 
+  test('removes a selected model from catalog and config', async () => {
+    const draft = makeRoutingData()
+    const snapshot = makeRoutingSnapshot(draft)
+    const drafts: RoutingData[] = []
+    const configs: NonNullable<RoutingSnapshot['config']>[] = []
+
+    const panel = await mount(() => (
+      <RoutingTab
+        snapshot={snapshot}
+        draft={draft}
+        configDraft={snapshot.config}
+        removeAgent="gemini"
+        loading={false}
+        saving={false}
+        saveMessage={null}
+        onChangeDraft={(next) => { drafts.push(next) }}
+        onChangeConfigDraft={(next) => { configs.push(next) }}
+        onChangeRemoveAgent={() => {}}
+        onSave={() => {}}
+        onReload={() => {}}
+      />
+    ))
+
+    await panel.press({ type: 'Button', text: 'Remove from Catalog' })
+    assert.deepEqual(drafts[0].catalog.map((c) => c.agent), ['claude'])
+    assert.equal('gemini' in configs[0].agents, false)
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.errors, [])
+    await panel.unmount()
+  })
+
   test('syncLatestModels picks highest version per model family with clean aliases', () => {
     const draft = makeRoutingData()
     const config = makeRoutingSnapshot(draft).config!

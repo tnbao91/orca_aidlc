@@ -32,7 +32,27 @@ export function SetupTab({
     <Stack gap="md">
       <Card title="Init & Doctor" description={workspacePath ?? 'No local workspace path'}>
         <Stack gap="sm">
-          <Grid columns={2} gap="sm">
+          {initForm.mode === 'new' ? (
+            <Grid columns={2} gap="sm">
+              <Select
+                label="Mode"
+                value={initForm.mode}
+                options={INIT_MODE_OPTIONS}
+                disabled={jobRunning}
+                onChange={(value) => {
+                  if (value !== 'new' && value !== 'add' && value !== 'check' && value !== 'fix') return
+                  onInitFormChange({ ...initForm, mode: value, folder: value === 'new' ? initForm.folder : '.' })
+                }}
+              />
+              <Input
+                label="New Project Folder"
+                placeholder="~/my-new-project"
+                value={initForm.folder}
+                disabled={jobRunning}
+                onChange={(value) => onInitFormChange({ ...initForm, folder: value })}
+              />
+            </Grid>
+          ) : (
             <Select
               label="Mode"
               value={initForm.mode}
@@ -40,17 +60,10 @@ export function SetupTab({
               disabled={jobRunning}
               onChange={(value) => {
                 if (value !== 'new' && value !== 'add' && value !== 'check' && value !== 'fix') return
-                onInitFormChange({ ...initForm, mode: value })
+                onInitFormChange({ ...initForm, mode: value, folder: value === 'new' ? '' : '.' })
               }}
             />
-            <Input
-              label="Folder"
-              placeholder="."
-              value={initForm.folder}
-              disabled={jobRunning}
-              onChange={(value) => onInitFormChange({ ...initForm, folder: value })}
-            />
-          </Grid>
+          )}
           {initForm.mode === 'new' ? (
             <Switch
               label="Create private GitHub repository (--github)"

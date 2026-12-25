@@ -95,11 +95,11 @@
     }
   },
   "orca_usage": true,
-  "quota_threshold_percent": 90,
-  "quota_band_percent": 10,
+  "quota_threshold_percent": 80,
+  "quota_band_percent": 20,
   "max_binary_file_kb": 2048,
   "spec_review": {
-    "required_from": "LOW",
+    "required_from": "CRITICAL",
     "tier": 3,
     "effort": "medium"
   },
