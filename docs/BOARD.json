@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.2",
-  "arch_version": "v1.2",
+  "prd_version": "v1.3",
+  "arch_version": "v1.3",
   "tickets": [
     {
       "id": "T-01",
@@ -39,13 +39,26 @@
     },
     {
       "id": "T-04",
-      "title": "Inbox actions and verified progress UI",
+      "title": "Model Ledger metrics and verified usage",
       "status": "PENDING",
       "depends_on": [
         "T-03"
       ],
-      "prd_version": "v1.2",
-      "arch_version": "v1.2",
+      "prd_version": "v1.3",
+      "arch_version": "v1.3",
+      "complexity": "HIGH",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-05",
+      "title": "Interactive Inbox and dedicated Model Ledger tab replacing Usage",
+      "status": "PENDING",
+      "depends_on": [
+        "T-04"
+      ],
+      "prd_version": "v1.3",
+      "arch_version": "v1.3",
       "complexity": "MEDIUM",
       "risk": "MEDIUM",
       "visual_review": "REQUIRED"
