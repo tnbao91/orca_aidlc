@@ -1,4 +1,4 @@
-"""aidlc init: start a project from the Express AI-DLC template in one command, and check this machine.
+"""aidlc init: start a project from the Orca AI-DLC template in one command, and check this machine.
 
     curl -fsSL https://raw.githubusercontent.com/tnbao91/orca_aidlc/main/.agents/scripts/init.py | python3 - ~/my-game
     python3 .agents/scripts/init.py ~/my-game        # the same from a clone of the template
@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,8 @@ RECORD = Path(".agents/template.json")
 ROUTING = Path(".agents/routing.json")
 ORCA_CONFIG = Path(".orca/config.json")
 PROJECT_OWNED = {"README.md", "LICENSE"}
+PLUGIN_SKIP_FILES = {"orca-plugin.json", "tsconfig.json"}
+PLUGIN_SKIP_PREFIXES = ("plugin/",)
 EXIT_CONFLICT = 9
 
 
@@ -68,7 +71,13 @@ class Template:
         for line in git("ls-tree", "-r", "--full-tree", self.commit, cwd=self.dir).splitlines():
             meta, path = line.split("\t", 1)
             mode, kind, blob = meta.split()
-            if kind == "blob" and mode in ("100644", "100755") and path != str(RECORD):
+            if (
+                kind == "blob"
+                and mode in ("100644", "100755")
+                and path != str(RECORD)
+                and path not in PLUGIN_SKIP_FILES
+                and not path.startswith(PLUGIN_SKIP_PREFIXES)
+            ):
                 self.files[path] = (mode, blob)
 
     def read(self, path: str) -> bytes:
@@ -252,9 +261,72 @@ def check_remote(rep: Report, root: Path) -> None:
                  f"first batch: gh repo create {root.name} --private --source . --push (or git remote add origin <url>)")
 
 
+AGENT_TO_PROVIDER = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
+VENDOR_PREFIXES = {"claude", "gpt", "gemini", "openai", "anthropic", "google", "pro"}
+VERSION_TOKEN_RE = re.compile(r"^(?:v?\d+(?:\.\d+)*|\d{8}|preview|latest)$")
+
+
+def extract_model_version(model_id: str) -> tuple[int, ...]:
+    nums: list[int] = []
+    for part in re.split(r"[-_/]", model_id.lower()):
+        cleaned = part[1:] if part.startswith("v") and len(part) > 1 and part[1].isdigit() else part
+        if re.fullmatch(r"\d{8}", cleaned):
+            continue
+        if re.fullmatch(r"\d+(?:\.\d+)*", cleaned):
+            nums.extend(int(seg) for seg in cleaned.split("."))
+    return tuple(nums)
+
+
+def model_family_alias(model_id: str) -> str:
+    raw = re.sub(r"^[^/]+/", "", model_id.lower())
+    tokens = [t for t in re.split(r"[-_]+", raw) if t]
+    words = [t for t in tokens if not VERSION_TOKEN_RE.match(t) and t not in VENDOR_PREFIXES]
+    if words:
+        return "-".join(words)
+    non_ver = [t for t in tokens if not VERSION_TOKEN_RE.match(t)]
+    return "-".join(non_ver) if non_ver else re.sub(r"[^a-z0-9-]+", "-", raw)
+
+
+def infer_tier(model_id: str) -> int:
+    lower = model_id.lower()
+    if any(k in lower for k in ("fable", "astra", "carbon", "orchestrator")):
+        return 1
+    if any(k in lower for k in ("opus", "sol", "neon")):
+        return 2
+    if any(k in lower for k in ("sonnet", "terra", "hydrogen")):
+        return 3
+    if any(k in lower for k in ("haiku", "luna", "helium", "mini", "flash")):
+        return 4
+    return 2
+
+
+def is_native_model(orca_agent: str, model_id: str) -> bool:
+    lower = model_id.lower()
+    if orca_agent == "antigravity" and (
+        lower.startswith("claude-") or lower.startswith("gpt-") or "orchestrator" in lower
+    ):
+        return False
+    return True
+
+
+def latest_models_by_family(
+    orca_agent: str, known: dict[str, set[str] | None]
+) -> dict[str, tuple[str, set[str] | None, tuple[int, ...]]]:
+    best: dict[str, tuple[str, set[str] | None, tuple[int, ...]]] = {}
+    for model_id, efforts in known.items():
+        if not is_native_model(orca_agent, model_id):
+            continue
+        family = model_family_alias(model_id)
+        ver = extract_model_version(model_id)
+        prev = best.get(family)
+        if prev is None or ver > prev[2] or (ver == prev[2] and len(model_id) > len(prev[0])):
+            best[family] = (model_id, efforts, ver)
+    return best
+
+
 def check_agents(rep: Report, root: Path) -> dict:
     """Checks every agent routing can pick. Returns what --fix may change."""
-    plan: dict = {"remove": [], "efforts": {}, "lead": None, "providers_off": []}
+    plan: dict = {"remove": [], "efforts": {}, "lead": None, "providers_off": [], "upgrade": {}, "add": {}}
     try:
         routing = json.loads((root / ROUTING).read_text("utf-8"))
         orca_cfg = json.loads((root / ORCA_CONFIG).read_text("utf-8"))
@@ -294,15 +366,31 @@ def check_agents(rep: Report, root: Path) -> dict:
             plan["remove"].append(name)
             continue
         known = (models or {}).get(orca_agent)
+        latest_map = latest_models_by_family(orca_agent, known) if known else {}
         if known is not None and model not in known:
+            family = model_family_alias(model)
+            replacement = latest_map.get(family)
+            if replacement is not None and replacement[2] > extract_model_version(model):
+                new_model, new_efforts, _ = replacement
+                rep.warn(f"{name}: model '{model}' replaced by newer '{new_model}' for {orca_agent}")
+                plan["upgrade"][name] = {"model": new_model, "efforts": sorted(new_efforts) if new_efforts else None}
+                usable[name] = item
+                continue
             ids = sorted(k for k in known if "-" in k)[:8]
             rep.warn(f"{name}: model '{model}' is not in `orca agent models` for {orca_agent}"
                      + (f" (it lists {', '.join(ids)})" if ids else ""))
             plan["remove"].append(name)
             continue
+        if known is not None:
+            family = model_family_alias(model)
+            replacement = latest_map.get(family)
+            if replacement is not None and replacement[2] > extract_model_version(model):
+                new_model, new_efforts, _ = replacement
+                rep.info(f"{name}: newer model '{new_model}' available (currently '{model}')")
+                plan["upgrade"][name] = {"model": new_model, "efforts": sorted(new_efforts) if new_efforts else None}
         supported = known.get(model) if known else None
         listed = [e for e in entry.get("efforts", []) if isinstance(e, str)]
-        if supported is not None and listed and not set(listed) <= supported:
+        if supported is not None and listed and not set(listed) <= supported and name not in plan["upgrade"]:
             extra = [e for e in listed if e not in supported]
             rep.warn(f"{name}: {model} does not support effort {', '.join(extra)}")
             keep = [e for e in listed if e in supported]
@@ -311,6 +399,33 @@ def check_agents(rep: Report, root: Path) -> dict:
         if known is None and models is not None:
             rep.warn(f"{name}: Orca listed no models for {orca_agent}, so '{model}' is unchecked")
         usable[name] = item
+
+    if models is not None:
+        existing_aliases = {i.get("agent") for i in routing.get("catalog", [])}
+        existing_pairs = {
+            (agents.get(i.get("agent"), {}).get("orca_agent"), model_family_alias(agents.get(i.get("agent"), {}).get("model", "")))
+            for i in routing.get("catalog", [])
+            if agents.get(i.get("agent"), {}).get("model")
+        }
+        for orca_agent, provider in AGENT_TO_PROVIDER.items():
+            if orca_agent not in installed or provider not in enabled:
+                continue
+            known = models.get(orca_agent)
+            if not known:
+                continue
+            for family, (model_id, efforts, _ver) in latest_models_by_family(orca_agent, known).items():
+                if (orca_agent, family) in existing_pairs or family in existing_aliases:
+                    continue
+                eff_list = sorted(efforts) if efforts else ["low", "medium", "high"]
+                plan["add"][family] = {
+                    "provider": provider,
+                    "orca_agent": orca_agent,
+                    "model": model_id,
+                    "efforts": eff_list,
+                    "tier": infer_tier(model_id),
+                }
+                usable[family] = {"agent": family, "provider": provider, "tier": infer_tier(model_id)}
+                rep.info(f"{family}: new model '{model_id}' detected for {orca_agent}")
 
     providers = sorted({i["provider"] for i in usable.values()})
     if not providers:
@@ -337,7 +452,7 @@ def check_agents(rep: Report, root: Path) -> dict:
 
 def apply_fix(root: Path, plan: dict) -> list[str]:
     changes: list[str] = []
-    if not (plan["remove"] or plan["efforts"] or plan["lead"] or plan["providers_off"]):
+    if not (plan["remove"] or plan["efforts"] or plan["lead"] or plan["providers_off"] or plan.get("upgrade") or plan.get("add")):
         return changes
     routing = json.loads((root / ROUTING).read_text("utf-8"))
     orca_cfg = json.loads((root / ORCA_CONFIG).read_text("utf-8"))
@@ -348,6 +463,23 @@ def apply_fix(root: Path, plan: dict) -> list[str]:
         routing.setdefault("providers", {})[p] = False
         changes.append(f"switched provider {p} off")
     agents = orca_cfg.setdefault("orchestration", {}).setdefault("agents", {})
+    for name, upg in plan.get("upgrade", {}).items():
+        if name in agents:
+            agents[name]["model"] = upg["model"]
+            if upg.get("efforts"):
+                agents[name]["efforts"] = upg["efforts"]
+            changes.append(f"upgraded {name} to {upg['model']}")
+    for name, added in plan.get("add", {}).items():
+        agents[name] = {
+            "provider": added["provider"],
+            "orca_agent": added["orca_agent"],
+            "model": added["model"],
+            "efforts": added["efforts"],
+        }
+        routing.setdefault("catalog", []).append({"agent": name, "provider": added["provider"], "tier": added["tier"]})
+        changes.append(f"added {name} ({added['model']})")
+    if plan.get("add"):
+        routing["catalog"].sort(key=lambda i: (int(i.get("tier", 9)), str(i.get("provider", "")), str(i.get("agent", ""))))
     for name, keep in plan["efforts"].items():
         agents[name]["efforts"] = keep
         changes.append(f"set {name} efforts to {', '.join(keep)}")
@@ -402,7 +534,7 @@ def create_github(root: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="init.py", description="Start a project from the Express AI-DLC template, or check this machine")
+    parser = argparse.ArgumentParser(prog="init.py", description="Start a project from the Orca AI-DLC template, or check this machine")
     parser.add_argument("folder", nargs="?", help="The new project's folder (with --add: the existing project; with --check: default .)")
     parser.add_argument("--add", action="store_true", help="Add the template to a project that already has files; never overwrites them")
     parser.add_argument("--check", action="store_true", help="Only check tools, agents and models for the project in FOLDER")
@@ -459,7 +591,7 @@ def main() -> None:
             say(f"         {c}")
         say("[Init] Merge them by hand (AGENTS.md is the Lead's instructions), delete the .upgrade-new files, then commit.")
         sys.exit(EXIT_CONFLICT)
-    committed = commit(root, "chore: add Express AI-DLC from template " + tpl.commit[:12])
+    committed = commit(root, "chore: add Orca AI-DLC from template " + tpl.commit[:12])
     say("")
     rep, changes = run_checks(root, not args.no_fix)
     if changes:

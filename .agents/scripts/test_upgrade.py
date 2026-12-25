@@ -144,6 +144,18 @@ class UpgradeTest(unittest.TestCase):
         rc, out = self.upgrade()
         self.assertIn("Nothing to change", out)
 
+    def test_skips_orca_plugin_files(self):
+        self.commit_tpl({
+            "orca-plugin.json": '{"id":"express-aidlc"}\n',
+            "tsconfig.json": "{}\n",
+            "plugin/worker.ts": "export default function activate() {}\n",
+        }, "v2-plugin")
+        rc, out = self.upgrade("--apply")
+        self.assertIn(rc, (0, 9), out)
+        self.assertFalse((self.proj / "orca-plugin.json").exists())
+        self.assertFalse((self.proj / "tsconfig.json").exists())
+        self.assertFalse((self.proj / "plugin").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

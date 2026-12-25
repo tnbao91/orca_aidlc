@@ -1,4 +1,4 @@
-name: Express AI-DLC CI Gate
+name: Orca AI-DLC CI Gate
 
 permissions:
   contents: read

@@ -1,4 +1,4 @@
-# Express AI-DLC
+# Orca AI-DLC
 
 A multi-agent development workflow that runs on [Orca](https://orca.dev). One **Lead** agent talks with you, writes specs and tickets, and never writes production code itself. Every ticket goes to an **implementer** worker and then to an **auditor** worker from a different provider. A deterministic **hard gate** (`check_slop.py`) checks the diff between them, and `dispatch.py` re-runs the gate itself after each implementer.
 
@@ -12,9 +12,53 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/orca_aidlc/main/.agents/scr
 
 Then open `~/my-game` in Orca, start a Lead session and tell it what to build. The command prints anything your machine still needs. [Setup](#setup) has the options, including adding the workflow to a project you already have.
 
+## Orca plugin
+
+This repository also ships a native **Orca AI-DLC** sidebar plugin (`orca-plugin.json` + `plugin/`), so you can manage your board, model ledger, provider usage, routing, inbox approvals and project setup directly inside Orca without running CLI commands. (`init.py` and `upgrade.py` automatically skip `orca-plugin.json`, `tsconfig.json` and `plugin/` so user projects stay clean.)
+
+### Install
+
+Make sure plugins are enabled in Orca (**Settings → Plugins → Turn on plugins**), then install directly from GitHub:
+
+```bash
+orca plugin install tnbao91/orca_aidlc
+```
+
+Because the plugin runs a local Node worker (`trusted-worker`) to read your workspace files and run the workflow scripts, Orca will print the requested capabilities and a fingerprint first. Review the list and re-run with the `--approve` command Orca prints:
+
+```bash
+orca plugin install tnbao91/orca_aidlc --approve <fingerprint>
+```
+
+### Open & update
+
+- Open the **Orca AI-DLC** panel from Orca's sidebar, click the **`AI-DLC`** status bar item, or run:
+  ```bash
+  orca plugin open tnbao91.express-aidlc --panel express-aidlc
+  ```
+- Update to the latest version later:
+  ```bash
+  orca plugin update tnbao91.express-aidlc
+  ```
+- Uninstall:
+  ```bash
+  orca plugin uninstall tnbao91.express-aidlc
+  ```
+
+### Tabs
+
+| Tab | What it does |
+| --- | --- |
+| **Board** | Ticket counts (`Running`, `Needs you`, `Waiting Lead`, `Pending`, `Done`), **Dispatch Cooldowns** with one-click **Clear Cooldown**, compact **Model Ledger** (`Model`, `Runs`, `R/I/A`, `Time`) with Role/Date filters, **Quick Health** (`init.py --check`), and one-click open for handoff, review and evidence files. |
+| **Usage** | Live subscription quota from `orca account list --json`, grouped into **Active Quota** and **No Quota Reported**, hiding uninstalled CLIs by default (**Show uninstalled** switch). |
+| **Routing** | Visual editor for `.agents/routing.json` and `.orca/config.json`: toggle providers (`subscription` / `payg`), **Sync Latest Models** (auto-detects the highest version per model family from `orca agent models --json`), **Add / Update** or **Remove** models, and edit complexity tiers, spec review and timeouts. |
+| **Inbox** | Review and decide **Worker Proposals** (`proposals.py`), **Learned Rules** (`learn_rules.py`), and open **Visual Evidence** files (`Show decided` on by default). |
+| **Setup** | Run `init.py` (`check`, `fix`, `add`, `new`) with live streaming output. |
+
 ## Contents
 
 - [Quick start](#quick-start)
+- [Orca plugin](#orca-plugin)
 - [How it works](#how-it-works)
 - [Requirements](#requirements)
 - [Setup](#setup)
@@ -154,6 +198,8 @@ docs/presets/unity-mobile/STANDARD.md  The Unity mobile standard the preset enfo
 .github/workflows/ci.yml     PR checks
 .github/scripts/py-typecheck.sh  Runs mypy or pyright when the project configures one
 public/assets/               Media assets, added by hand or by a ticket
+orca-plugin.json             Native Orca plugin manifest (excluded from user projects by init.py/upgrade.py)
+plugin/                      Orca AI-DLC sidebar UI, Node worker and tests (excluded from user projects)
 ```
 
 Runtime files, all outside version control:

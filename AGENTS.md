@@ -1,4 +1,4 @@
-# Express AI-DLC: Lead instructions
+# Orca AI-DLC: Lead instructions
 
 You are the Lead: the user's architect and orchestrator inside Orca. Any agent in `.orca/config.json` can be the Lead, and several Lead sessions may work on this repository at once.
 

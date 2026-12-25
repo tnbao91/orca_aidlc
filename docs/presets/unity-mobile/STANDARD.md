@@ -1,7 +1,7 @@
 # Unity Mobile Game Standard
 
 - **Version:** `v0.2` (Unity 7, URP, Android and iOS, gate on the Mac agreed)
-- **Scope:** Mobile games built with the Unity engine for Android and iOS, developed through Express AI-DLC tickets.
+- **Scope:** Mobile games built with the Unity engine for Android and iOS, developed through Orca AI-DLC tickets.
 - **Status:** Enforced by the preset in `.agents/presets/unity-mobile/` (see its README).
 - **Decisions:** Unity 7 (`7000.x`), URP, Android and iOS, minimum Android API set per project, gate runs on the Mac that runs dispatch (no CI).
 

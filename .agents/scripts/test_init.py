@@ -196,7 +196,7 @@ class InitTest(unittest.TestCase):
         self.assertIn(".agents/handoff_*.md", ignore)
         self.assertEqual(ignore.count(".env"), 1)
         self.assertTrue((self.proj / "AGENTS.md").is_file())
-        self.assertEqual(git(self.proj, "log", "-1", "--format=%s").split(" ")[0:3], ["chore:", "add", "Express"])
+        self.assertEqual(git(self.proj, "log", "-1", "--format=%s").split(" ")[0:3], ["chore:", "add", "Orca"])
         self.assertEqual(git(self.proj, "status", "--porcelain"), "")
 
     def test_add_with_own_agents_md_stops_before_commit(self):
@@ -236,6 +236,41 @@ class InitTest(unittest.TestCase):
         self.assertTrue(text.startswith("# My note for the Lead"))
         self.assertTrue(text.endswith("A line the template added.\n"))
         self.assertFalse((self.proj / "AGENTS.md.upgrade-new").exists())
+
+    def test_skips_orca_plugin_files(self):
+        (self.tpl / "orca-plugin.json").write_text('{"id":"express-aidlc"}\n')
+        (self.tpl / "tsconfig.json").write_text('{}\n')
+        (self.tpl / "plugin").mkdir(exist_ok=True)
+        (self.tpl / "plugin/worker.ts").write_text("export default function activate() {}\n")
+        git(self.tpl, "add", "-A")
+        git(self.tpl, "commit", "-qm", "add plugin")
+        self.assertEqual(self.init(str(self.proj)).returncode, 0)
+        self.assertFalse((self.proj / "orca-plugin.json").exists())
+        self.assertFalse((self.proj / "tsconfig.json").exists())
+        self.assertFalse((self.proj / "plugin").exists())
+
+    def test_syncs_latest_models_on_init(self):
+        def add_newer_models(data):
+            for entry in data["result"]:
+                if entry["agent"] == "claude":
+                    entry["models"].append({
+                        "id": "claude-opus-5-7",
+                        "efforts": [{"value": "low"}, {"value": "medium"}, {"value": "high"}],
+                    })
+                if entry["agent"] == "antigravity":
+                    entry["models"].append({
+                        "id": "gemini-4-hydrogen",
+                        "efforts": [{"value": "low"}, {"value": "medium"}, {"value": "high"}],
+                    })
+        self.edit_fixture("orca_agent_models.json", add_newer_models)
+        res = self.init(str(self.proj))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        cfg = json.loads((self.proj / ".orca/config.json").read_text())["orchestration"]["agents"]
+        routing = json.loads((self.proj / ".agents/routing.json").read_text())
+        self.assertEqual(cfg["opus"]["model"], "claude-opus-5-7")
+        self.assertIn("hydrogen", cfg)
+        self.assertEqual(cfg["hydrogen"]["model"], "gemini-4-hydrogen")
+        self.assertTrue(any(c["agent"] == "hydrogen" for c in routing["catalog"]))
 
 
 if __name__ == "__main__":
