@@ -238,7 +238,7 @@ class InitTest(unittest.TestCase):
         self.assertFalse((self.proj / "AGENTS.md.upgrade-new").exists())
 
     def test_skips_orca_plugin_files(self):
-        (self.tpl / "orca-plugin.json").write_text('{"id":"express-aidlc"}\n')
+        (self.tpl / "orca-plugin.json").write_text('{"id":"aidlc"}\n')
         (self.tpl / "tsconfig.json").write_text('{}\n')
         (self.tpl / "plugin").mkdir(exist_ok=True)
         (self.tpl / "plugin/worker.ts").write_text("export default function activate() {}\n")

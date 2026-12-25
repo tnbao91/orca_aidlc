@@ -34,15 +34,15 @@ orca plugin install tnbao91/orca_aidlc --approve <fingerprint>
 
 - Open the **Orca AI-DLC** panel from Orca's sidebar, click the **`AI-DLC`** status bar item, or run:
   ```bash
-  orca plugin open tnbao91.express-aidlc --panel express-aidlc
+  orca plugin open tnbao91.aidlc --panel aidlc
   ```
 - Update to the latest version later:
   ```bash
-  orca plugin update tnbao91.express-aidlc
+  orca plugin update tnbao91.aidlc
   ```
 - Uninstall:
   ```bash
-  orca plugin uninstall tnbao91.express-aidlc
+  orca plugin uninstall tnbao91.aidlc
   ```
 
 ### Tabs
