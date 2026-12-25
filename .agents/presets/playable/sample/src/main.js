@@ -65,14 +65,17 @@ function endGame() {
 bridge.setEndHook(endGame);
 
 canvas.addEventListener('pointerup', (event) => {
-    if (bridge.paused) return;
+    const startedOnCta = state.downOnCta;
+    state.downOnCta = false;
+    if (bridge.paused || !startedOnCta) return;
     if (inside({ x: event.clientX, y: event.clientY }, ctaRect())) bridge.cta();
 });
 
 canvas.addEventListener('pointerdown', (event) => {
     if (bridge.paused) return;
     const p = { x: event.clientX, y: event.clientY };
-    if (inside(p, ctaRect()) || state.phase !== 'play') return;
+    state.downOnCta = Boolean(inside(p, ctaRect()));
+    if (state.downOnCta || state.phase !== 'play') return;
     state.touched = true;
     bridge.progress();
     for (let i = state.bubbles.length - 1; i >= 0; i -= 1) {

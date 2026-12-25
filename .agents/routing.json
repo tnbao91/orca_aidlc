@@ -70,6 +70,10 @@
     "payg": []
   },
   "quota_cooldown_minutes": 60,
+  "auth_cooldown_minutes": 60,
+  "auth_watch": true,
+  "auth_settle_seconds": 90,
+  "worker_idle_minutes": 30,
   "worker_timeout_minutes": 60,
   "verify_timeout_minutes": 20,
   "complexity_map": {

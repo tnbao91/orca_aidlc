@@ -27,7 +27,7 @@
       ]
     },
     {
-      "pattern": "\\.Result\\b|\\.Wait\\s*\\(\\s*\\)|\\bThread\\.Sleep\\s*\\(",
+      "pattern": "\\.Result\\b|\\.Wait\\s*\\(|\\bThread\\.Sleep\\s*\\(",
       "message": "U8: blocks the main thread",
       "paths": [
         "Assets/"
@@ -55,7 +55,7 @@
       ]
     },
     {
-      "pattern": "[\\[,]\\s*(Ignore|Explicit)\\b|\\bAssert\\.(Ignore|Inconclusive)\\s*\\(",
+      "pattern": "\\[[^\\]]*\\b(Ignore|Explicit)\\b|\\bAssert\\.(Ignore|Inconclusive)\\s*\\(",
       "message": "U6: ignored, inconclusive or explicit-only tests are not allowed",
       "paths": [
         "Assets/"

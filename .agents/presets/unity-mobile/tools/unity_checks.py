@@ -57,7 +57,7 @@ def check_version(project: Path):
         return [finding("FAIL", "U1", f"cannot read Unity version '{raw}'")], raw
     major, minor, patch, stage, build = v
     floor = VERSION_FLOORS.get((major, minor))
-    if major < 2022 or (major == 2022 and minor < 3):
+    if major < 2022 or (major == 2022 and minor < 3) or (2022 < major < 6000):
         out.append(finding("FAIL", "U1", f"Unity {raw} has no 16 KB page size support; use 2022.3.56f1, 6000.0.38f1 or later"))
     elif floor and (patch, STAGE_RANK[stage], build) < (floor[0], STAGE_RANK[floor[1]], floor[2]):
         out.append(finding("FAIL", "U1", f"Unity {raw} is below {major}.{minor}.{floor[0]}{floor[1]}{floor[2]}, the first version with 16 KB page size support"))
@@ -189,21 +189,31 @@ def settings_findings(project: Path, platforms):
             return False
         return True
 
+    def need_int(rule, value, what):
+        if value is None or not str(value).strip():
+            out.append(finding("FAIL", rule, f"cannot read {what} from ProjectSettings.asset"))
+            return None
+        try:
+            return int(str(value).strip())
+        except ValueError:
+            out.append(finding("FAIL", rule, f"cannot read integer {what} ('{value}') from ProjectSettings.asset"))
+            return None
+
     if "android" in platforms:
         backend = yaml_nested(text, "scriptingBackend", "Android")
         if need("U10", backend, "the Android scripting backend") and backend != str(IL2CPP):
             out.append(finding("FAIL", "U10", "Android scripting backend must be IL2CPP"))
-        arch = yaml_value(text, "AndroidTargetArchitectures")
-        if need("U10", arch, "AndroidTargetArchitectures") and not (int(arch) & ARM64_BIT):
+        arch = need_int("U10", yaml_value(text, "AndroidTargetArchitectures"), "AndroidTargetArchitectures")
+        if arch is not None and not (arch & ARM64_BIT):
             out.append(finding("FAIL", "U10", "Android target architectures must include ARM64"))
-        target = yaml_value(text, "AndroidTargetSdkVersion")
-        if need("U10", target, "AndroidTargetSdkVersion"):
-            if int(target) == 0:
+        target = need_int("U10", yaml_value(text, "AndroidTargetSdkVersion"), "AndroidTargetSdkVersion")
+        if target is not None:
+            if target == 0:
                 out.append(finding("FAIL", "U10", f"Android target API is 'highest installed'; set it explicitly to {MIN_TARGET_API} or higher"))
-            elif int(target) < MIN_TARGET_API:
+            elif target < MIN_TARGET_API:
                 out.append(finding("FAIL", "U10", f"Android target API {target} is below {MIN_TARGET_API} (Google Play)"))
-        minimum = yaml_value(text, "AndroidMinSdkVersion")
-        if need("U10", minimum, "AndroidMinSdkVersion") and int(minimum) <= 0:
+        minimum = need_int("U10", yaml_value(text, "AndroidMinSdkVersion"), "AndroidMinSdkVersion")
+        if minimum is not None and minimum <= 0:
             out.append(finding("FAIL", "U10", "Android minimum API must be set explicitly"))
         strip = yaml_nested(text, "managedStrippingLevel", "Android")
         if strip is not None and strip not in ("2", "3"):
@@ -262,7 +272,7 @@ def manifest_findings(repo_root: Path, project_rel: str, base: str, listed: bool
     for name, value in b.get("dependencies", {}).items():
         if a.get("dependencies", {}).get(name) == value:
             continue
-        if re.match(r"^(git|https?|file|ssh):|\.git$|^git@", str(value)):
+        if re.match(r"^(git(\+\w+)?|https?|file|ssh):|\.git([?#].*)?$|^git@", str(value)):
             out.append(finding("WARN" if listed else "FAIL", "U13", f"dependency {name} comes from '{value}', not a registry"))
         elif name not in a.get("dependencies", {}):
             out.append(finding("WARN", "U13", f"new package {name}@{value}; check that any native code supports 16 KB pages"))
@@ -307,7 +317,25 @@ def is_test_file(path: Path, assets_dir: Path):
     return "/Tests/" in f"/{path.relative_to(assets_dir).as_posix()}"
 
 
+def _is_editor_only_cond(cond: str) -> bool:
+    c = re.sub(r"//.*", "", cond).strip()
+    if not c:
+        return False
+    # Every OR branch must positively require UNITY_EDITOR.
+    branches = [b.strip() for b in c.split("||")]
+    return all(
+        bool(re.search(r"(?<![!\w])UNITY_EDITOR\b", b)) and not re.search(r"!\s*UNITY_EDITOR\b", b)
+        for b in branches
+    )
+
+
+def _is_not_editor_cond(cond: str) -> bool:
+    c = re.sub(r"//.*", "", cond).strip()
+    return bool(re.fullmatch(r"!\s*\(?\s*UNITY_EDITOR\s*\)?", c))
+
+
 def editor_usage_outside_guard(text):
+    # Each stack frame is (currently_editor_only, negated_editor_if)
     depth = []
     bad = []
     for i, line in enumerate(text.splitlines(), 1):
@@ -316,15 +344,16 @@ def editor_usage_outside_guard(text):
         if m:
             kind, cond = m.groups()
             if kind == "if":
-                depth.append("UNITY_EDITOR" in cond and "!" not in cond)
+                depth.append((_is_editor_only_cond(cond), _is_not_editor_cond(cond)))
             elif kind == "elif" and depth:
-                depth[-1] = "UNITY_EDITOR" in cond and "!" not in cond
+                depth[-1] = (_is_editor_only_cond(cond), False)
             elif kind == "else" and depth:
-                depth[-1] = False
+                depth[-1] = (depth[-1][1], False)
             elif kind == "endif" and depth:
                 depth.pop()
             continue
-        if re.search(r"\busing\s+UnityEditor\b|\bUnityEditor\.", s) and not any(depth):
+        code = re.sub(r"//.*", "", s)
+        if re.search(r"\busing\s+UnityEditor\b|\bUnityEditor\.", code) and not any(g for g, _ in depth):
             bad.append(i)
     return bad
 

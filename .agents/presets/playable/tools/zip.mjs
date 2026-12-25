@@ -2,6 +2,22 @@ import zlib from 'node:zlib';
 
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 
+let crcTable = null;
+function crc32(buf) {
+    if (typeof zlib.crc32 === 'function') return zlib.crc32(buf);
+    if (!crcTable) {
+        crcTable = new Uint32Array(256);
+        for (let i = 0; i < 256; i += 1) {
+            let c = i;
+            for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+            crcTable[i] = c >>> 0;
+        }
+    }
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) crc = crcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+}
+
 export function writeZip(entries) {
     const locals = [];
     const centrals = [];
@@ -12,7 +28,7 @@ export function writeZip(entries) {
         const deflated = zlib.deflateRawSync(raw, { level: 9 });
         const useDeflate = deflated.length < raw.length;
         const body = useDeflate ? deflated : raw;
-        const crc = zlib.crc32(raw);
+        const crc = crc32(raw);
         const local = Buffer.alloc(30);
         local.writeUInt32LE(0x04034b50, 0);
         local.writeUInt16LE(20, 4);

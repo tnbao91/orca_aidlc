@@ -1,5 +1,8 @@
 name: Express AI-DLC CI Gate
 
+permissions:
+  contents: read
+
 on:
   pull_request:
     branches: [main, master]
@@ -42,6 +45,11 @@ jobs:
             exit 1
           fi
 
+      - name: Setup Python for gate script tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Gate script tests
         run: |
           git config --global user.email ci@example.com
@@ -79,6 +87,7 @@ jobs:
         if: hashFiles('requirements.txt', 'pyproject.toml') != ''
         run: |
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f pyproject.toml ] && [ ! -f requirements.txt ]; then pip install -e . || true; fi
           pip install ruff pytest
           ruff check . --extend-exclude .agents
           bash .github/scripts/py-typecheck.sh

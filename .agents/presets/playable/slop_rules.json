@@ -49,7 +49,7 @@
       ]
     },
     {
-      "pattern": "\\bsetTimeout\\s*\\([^)]*\\bcta\\b|\\bcta\\b[^;]*\\bsetTimeout\\b",
+      "pattern": "\\b(?:setTimeout|setInterval)\\s*\\([^;\\n]*\\bcta\\s*\\(|\\bcta\\s*\\([^;]*\\b(?:setTimeout|setInterval)\\b",
       "message": "R8: call bridge.cta() inside the tap handler, not from a timer",
       "paths": [
         "playable/"

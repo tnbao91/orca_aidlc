@@ -225,7 +225,7 @@ It reads `docs/BOARD.json` in the worktree you run it from, every ticket state f
 | Column | When |
 | --- | --- |
 | Running | A live dispatch holds the lock for the ticket (role, how long, which worktree) |
-| Needs you | `BLOCKED` (board or state), `PENDING_USER_REVIEW`, or a state file that could not be read or checked |
+| Needs you | `BLOCKED` (board or state), `PENDING_USER_REVIEW`, undecided worker proposals, or a state file that could not be read or checked |
 | Waiting on the Lead | Dispatch state exists but nothing runs: re-run after a failure, close after `AUDIT PASSED`, or a stale lock |
 | Pending | In `BOARD.json` with no state yet: ready, or waiting on the tickets in `depends_on` |
 | Done | `DONE` in `BOARD.json` |

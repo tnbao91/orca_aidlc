@@ -123,15 +123,18 @@ export function checkHtml(network, html, spec, out) {
 
     const allowedSdk = NETWORKS[network].sdk || null;
     const markup = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, (s) => s.replace(/>[\s\S]*<\/script>/i, '></script>'));
-    const attrRe = /\b(src|href|srcset|action|poster|data)\s*=\s*["']([^"']*)["']/gi;
+    const attrRe = /\b(src|href|srcset|action|poster|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
     let m;
     while ((m = attrRe.exec(markup))) {
-        const value = m[2].trim();
+        const value = (m[2] ?? m[3] ?? m[4] ?? '').trim();
         if (!value || value.startsWith('data:') || value.startsWith('#') || value.startsWith('javascript:')) continue;
         if (allowedSdk && value === allowedSdk) continue;
         out.push(finding('FAIL', 'R1', network, `external reference ${m[1]}="${value.slice(0, 120)}"`));
     }
-    const styles = (html.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi) || []).join('\n');
+    const inlineStyles = [];
+    const inlineStyleRe = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    while ((m = inlineStyleRe.exec(markup))) inlineStyles.push(m[1] ?? m[2] ?? '');
+    const styles = [...(html.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi) || []), ...inlineStyles].join('\n');
     const urlRe = /url\(\s*["']?([^"')]+)["']?\s*\)|@import\s+["']([^"']+)["']/gi;
     while ((m = urlRe.exec(styles))) {
         const value = (m[1] || m[2] || '').trim();
@@ -141,7 +144,8 @@ export function checkHtml(network, html, spec, out) {
     const scripts = inlineScripts(html);
     const external = scripts.filter((s) => /\bsrc\s*=/.test(s.attrs));
     for (const s of external) {
-        const src = (s.attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/) || [])[1] || '';
+        const sm = s.attrs.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))/i);
+        const src = sm ? (sm[1] ?? sm[2] ?? sm[3] ?? '') : '';
         if (/mraid\.js/i.test(src)) out.push(finding('FAIL', 'R1', network, 'mraid.js is added by the network; do not include it'));
     }
     const code = scripts.filter((s) => !/\bsrc\s*=/.test(s.attrs)).map((s) => s.code).join('\n;\n');
@@ -156,7 +160,7 @@ export function checkHtml(network, html, spec, out) {
     }
 
     const lines = code.split('\n');
-    const longest = Math.max(...lines.map((l) => l.length));
+    const longest = lines.reduce((acc, l) => (l.length > acc ? l.length : acc), 0);
     const ws = (code.match(/\s/g) || []).length / Math.max(1, code.length);
     if (code.length > 2000 && (ws > 0.2 || longest < 200)) out.push(finding('FAIL', 'R4', network, `inline JS does not look minified (whitespace ${(ws * 100).toFixed(0)}%)`));
 
