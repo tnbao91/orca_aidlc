@@ -38,7 +38,7 @@
     {
       "id": "T-04",
       "title": "Worker entrypoint wiring panel handlers, status bar, commands, and notifications",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": ["T-02", "T-03"],
       "prd_version": "v1.1",
       "arch_version": "v1.1",

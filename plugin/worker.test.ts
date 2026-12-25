@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { describe, mockHost, mountWorker, test } from 'orca/testing'
+import type { BoardData, BoardTicket, RoutingData, WorkspaceSnapshot } from './protocol.ts'
+import { createActivate, deactivate, type WorkerDeps } from './worker.ts'
+
+const LOCAL_PATH = '/repo/app'
+const LOCAL_WS = { id: 'ws-1', kind: 'worktree' as const, name: 'app', path: LOCAL_PATH, branch: 'main', hostId: 'local' }
+const LOCAL_CTX = { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals: [] }
+
+function makeHost(
+  context: { workspaceId?: string; branch: string; displayName: string; terminals: { id: string }[] } | null = LOCAL_CTX,
+  workspaces: { id: string; kind: 'worktree' | 'folder'; name: string; path: string; branch: string | null; hostId: string | null }[] = [LOCAL_WS]
+) {
+  return mockHost({
+    results: {
+      'workspace.readContext': context,
+      'workspace.list': { workspaces, truncated: false },
+      'statusBar.update': { ok: true },
+      'notifications.show': { delivered: true },
+      'editor.open': { opened: true },
+    },
+  })
+}
+
+function makeTicket(id: string, status: string, column: BoardTicket['column']): BoardTicket {
+  return {
+    id, title: `Ticket ${id}`, column, status, role: null, agent: null, provider: null,
+    failures: 0, dependsOn: [], blockedReason: null, proposalsCount: 0,
+    handoffPath: null, reviewPath: null, evidenceDir: null, updatedAt: null,
+  }
+}
+
+function makeBoard(ws: WorkspaceSnapshot, tickets: BoardTicket[], counts: BoardData['counts']): BoardData {
+  return { workspace: ws, generatedAt: '2026-01-01T00:00:00Z', counts, tickets, health: [], error: null }
+}
+
+const aidlcExists = (target: string): boolean =>
+  target === path.join(LOCAL_PATH, '.agents', 'routing.json') || target === path.join(LOCAL_PATH, 'docs', 'BOARD.json')
+
+describe('worker workspace.info', () => {
+  test('resolves local AI-DLC, non-AI-DLC, remote SSH, fallback, and null workspaces', async () => {
+    const w1 = await mountWorker({ default: createActivate({ existsSync: aidlcExists }), deactivate }, { host: makeHost() })
+    const localInfo = await w1.request('workspace.info')
+    assert.equal(localInfo.isLocal, true)
+    assert.equal(localInfo.hasAidlc, true)
+    assert.equal(localInfo.notice, null)
+    assert.equal(localInfo.path, LOCAL_PATH)
+    await w1.deactivate()
+
+    const w2 = await mountWorker({ default: createActivate({ existsSync: () => false }), deactivate }, { host: makeHost() })
+    const nonAidlc = await w2.request('workspace.info')
+    assert.equal(nonAidlc.isLocal, true)
+    assert.equal(nonAidlc.hasAidlc, false)
+    assert.match(nonAidlc.notice ?? '', /not initialized/)
+    await w2.deactivate()
+
+    const sshHost = makeHost(
+      { branch: 'feat', displayName: 'remote-app', terminals: [] },
+      [{ id: 'ws-ssh', kind: 'worktree', name: 'remote-app', path: '/srv/app', branch: 'feat', hostId: 'ssh:prod' }]
+    )
+    const w3 = await mountWorker({ default: createActivate({ existsSync: () => true }), deactivate }, { host: sshHost })
+    const sshInfo = await w3.request('workspace.info')
+    assert.equal(sshInfo.workspaceId, 'ws-ssh')
+    assert.equal(sshInfo.isLocal, false)
+    assert.equal(sshInfo.hasAidlc, false)
+    assert.match(sshInfo.notice ?? '', /Remote\/WSL/)
+    await w3.deactivate()
+
+    const w4 = await mountWorker({ default: createActivate(), deactivate }, { host: makeHost(null, []) })
+    const noneInfo = await w4.request('workspace.info')
+    assert.equal(noneInfo.workspaceId, null)
+    assert.equal(noneInfo.notice, 'No focused workspace')
+    await w4.deactivate()
+  })
+})
+
+describe('worker board.load status bar and alerts', () => {
+  test('updates statusBar tone for needs_you, running, done and deduplicates alerts', async () => {
+    const host = makeHost()
+    let mode: 'needs' | 'running' | 'done' = 'needs'
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          existsSync: aidlcExists,
+          loadBoard: async (ws) => {
+            if (mode === 'needs') {
+              return makeBoard(
+                ws,
+                [makeTicket('T-01', 'BLOCKED', 'needs_you'), makeTicket('T-02', 'PENDING_USER_REVIEW', 'needs_you')],
+                { running: 0, needs_you: 2, waiting_lead: 0, pending: 0, done: 0 }
+              )
+            }
+            if (mode === 'running') {
+              return makeBoard(ws, [makeTicket('T-01', 'BLOCKED', 'needs_you'), makeTicket('T-03', 'IN_PROGRESS', 'running')], {
+                running: 1, needs_you: 0, waiting_lead: 0, pending: 0, done: 0,
+              })
+            }
+            return makeBoard(ws, [makeTicket('T-01', 'DONE', 'done'), makeTicket('T-02', 'DONE', 'done')], {
+              running: 0, needs_you: 0, waiting_lead: 0, pending: 0, done: 2,
+            })
+          },
+        }),
+        deactivate,
+      },
+      { host }
+    )
+    const latestBar = () => (host.callsOf('statusBar.update') as { text: string; tone: string }[]).at(-1)
+
+    await worker.request('board.load')
+    assert.equal(latestBar()?.tone, 'warning')
+    assert.equal(latestBar()?.text, 'AI-DLC: 2 needs you')
+
+    await worker.request('board.load')
+    mode = 'running'
+    await worker.request('board.load')
+    assert.equal(latestBar()?.tone, 'accent')
+    assert.equal(latestBar()?.text, 'AI-DLC: 1 running')
+
+    mode = 'done'
+    await worker.request('board.load')
+    assert.equal(latestBar()?.tone, 'success')
+    assert.equal(latestBar()?.text, 'AI-DLC: 2/2 done')
+
+    assert.equal(host.callsOf('notifications.show').length, 2)
+    assert.equal(worker.posts.filter((p) => p.event === 'board.alert').length, 2)
+    await worker.deactivate()
+  })
+})
+
+describe('worker file.open', () => {
+  test('opens in-workspace files and rejects path traversal outside workspace', async () => {
+    const host = makeHost()
+    const worker = await mountWorker({ default: createActivate({ existsSync: aidlcExists }), deactivate }, { host })
+
+    assert.deepEqual(await worker.request('file.open', { path: 'docs/BOARD.json' }), { ok: true, error: null })
+    assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'ws-1', path: 'docs/BOARD.json' })
+
+    const absRes = await worker.request('file.open', { path: path.join(LOCAL_PATH, '.agents/handoff.md') })
+    assert.deepEqual(absRes, { ok: true, error: null })
+    assert.deepEqual(host.callsOf('editor.open')[1], { workspaceId: 'ws-1', path: '.agents/handoff.md' })
+
+    const badRes = await worker.request('file.open', { path: '../outside.txt' })
+    assert.equal(badRes.ok, false)
+    assert.ok(badRes.error)
+    assert.equal(host.callsOf('editor.open').length, 2)
+    await worker.deactivate()
+  })
+})
+
+describe('worker async ops jobs, events, commands, and service delegation', () => {
+  test('returns job handles immediately and posts job.progress + job.done for init, upgradeApply, bisect', async () => {
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          existsSync: aidlcExists,
+          runInitJob: async (_ws, _in, emit, onDone, jobId) => {
+            emit({ jobId, kind: 'init', stream: 'stdout', chunk: 'init' })
+            onDone({ jobId, kind: 'init', ok: true, code: 0, output: 'done', conflicts: [], resultJson: null })
+          },
+          runUpgradeApplyJob: async (_ws, _in, emit, onDone, jobId) => {
+            emit({ jobId, kind: 'upgrade_apply', stream: 'stdout', chunk: 'upg' })
+            onDone({ jobId, kind: 'upgrade_apply', ok: true, code: 0, output: 'done', conflicts: [], resultJson: null })
+          },
+          runBisectJob: async (_ws, _in, emit, onDone, jobId) => {
+            emit({ jobId, kind: 'bisect', stream: 'stdout', chunk: 'bis' })
+            onDone({ jobId, kind: 'bisect', ok: true, code: 0, output: '{}', conflicts: [], resultJson: { found: true } })
+          },
+        }),
+        deactivate,
+      },
+      { host: makeHost() }
+    )
+
+    assert.equal((await worker.request('ops.init', { mode: 'check', folder: '.' })).kind, 'init')
+    assert.equal((await worker.request('ops.upgradeApply', {})).kind, 'upgrade_apply')
+    assert.equal((await worker.request('ops.bisect', { cmd: 'npm test' })).kind, 'bisect')
+    await new Promise((r) => setTimeout(r, 10))
+
+    assert.equal(worker.posts.filter((p) => p.event === 'job.progress').length, 3)
+    assert.equal(worker.posts.filter((p) => p.event === 'job.done').length, 3)
+    await worker.deactivate()
+  })
+
+  test('handles workspace.changed, openPanel command, and delegates remaining service requests', async () => {
+    const called: string[] = []
+    const overrides: Partial<WorkerDeps> = {
+      existsSync: aidlcExists,
+      loadBoard: async (ws) => makeBoard(ws, [], { running: 0, needs_you: 0, waiting_lead: 0, pending: 0, done: 0 }),
+      loadUsage: async () => (called.push('usage.load'), { thresholdPercent: 90, accounts: [], cooldowns: [], updatedAt: '', error: null }),
+      clearProviderCooldown: async (_ws, p) => (called.push(`usage.clearCooldown:${p}`), { ok: true, output: 'ok' }),
+      loadModelLedger: async (_ws, f) => (called.push(`ledger.load:${f?.role ?? ''}`), { rows: [], totalRuns: 0, error: null }),
+      loadRouting: async () => (called.push('routing.load'), { routing: null, config: null, installed: [], error: null }),
+      saveRouting: async () => (called.push('routing.save'), { ok: true, error: null }),
+      loadInbox: async (_ws, inc) => (called.push(`inbox.load:${String(Boolean(inc))}`), { proposals: [], rules: [], evidence: [], error: null }),
+      decideProposal: async (_ws, inp) => (called.push(`inbox.decideProposal:${inp.id}`), { ok: true, output: 'ok' }),
+      decideLearnedRule: async (_ws, inp) => (called.push(`inbox.decideRule:${inp.kind}`), { ok: true, output: 'ok' }),
+      runUpgradePlan: async () => (called.push('ops.upgradePlan'), { ok: true, currentCommit: 'abc', items: [], diff: '', rawOutput: '', error: null }),
+    }
+    const worker = await mountWorker({ default: createActivate(overrides), deactivate }, { host: makeHost() })
+
+    await worker.emit('workspace.changed', { context: LOCAL_CTX })
+    assert.ok(worker.posts.some((p) => p.event === 'workspace.updated'))
+    assert.equal(await worker.command('express-aidlc.openPanel'), 'Express AI-DLC (app): ready')
+
+    await worker.request('usage.load')
+    await worker.request('usage.clearCooldown', { provider: 'openai' })
+    await worker.request('ledger.load', { role: 'audit' })
+    await worker.request('routing.load')
+    await worker.request('routing.save', { routing: {} as RoutingData })
+    await worker.request('inbox.load', { includeDecided: true })
+    await worker.request('inbox.decideProposal', { id: 'p1', decision: 'accepted', note: 'yes' })
+    await worker.request('inbox.decideRule', { kind: 'slop', decision: 'added', where: 'docs/ARCHITECTURE.md', note: 'n' })
+    await worker.request('ops.upgradePlan', { diff: true })
+
+    assert.deepEqual(called, [
+      'usage.load',
+      'usage.clearCooldown:openai',
+      'ledger.load:audit',
+      'routing.load',
+      'routing.save',
+      'inbox.load:true',
+      'inbox.decideProposal:p1',
+      'inbox.decideRule:slop',
+      'ops.upgradePlan',
+    ])
+    await worker.deactivate()
+  })
+})
