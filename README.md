@@ -65,6 +65,7 @@ orca plugin install tnbao91/orca_aidlc --approve <fingerprint>
 - [Repository layout](#repository-layout)
 - [Presets](#presets)
 - [Running a ticket](#running-a-ticket)
+- [Parallel batches](#parallel-batches)
 - [Status board](#status-board)
 - [Routing](#routing)
 - [Exit codes](#exit-codes)
@@ -255,6 +256,38 @@ VERIFY_CMD: npm test
 ```
 
 To check the gate yourself: `python3 .agents/scripts/check_slop.py --handoff <handoff>`.
+
+## Parallel batches
+
+Run the scheduler from a clean, committed feature batch branch in a repository registered with local Orca. Use a unique six-character session ID and create each pending ticket's ignored handoff at `.agents/handoff_<session>_<ticket>.md`. Keep ticket paths relative to the checkout. Confirm the Git remote and follow the usual Lead process for proposing rules and opening the batch PR.
+
+```bash
+python3 scheduler.py --session s_abcdef --jobs 3 --dry-run
+python3 scheduler.py --session s_abcdef --jobs 3
+python3 scheduler.py --session s_abcdef --resume
+```
+
+The dry run validates board dependencies, document versions and handoff scopes, then lists ready and deferred tickets and possible scope conflicts. `--jobs` sets the maximum number of running dispatch roles. The scheduler reserves each active ticket's Allowed Files through integration and cleanup. Uncertain glob overlaps serialize, and presets with paired file suffixes reserve the whole scope conservatively. A stopped ticket holds its reservation while unrelated tickets can finish.
+
+Each ticket starts from the latest integrated batch commit in a linked worktree on `aidlc/<session>/<ticket>`. Orca must list that worktree as an active local workspace. Enable external worktree visibility for the repository if registration is missing. Dispatch handles the spec review, implementation, hard gate and audit in the ticket worktree. The scheduler verifies the audited patch and BOARD update together in a detached integration worktree, then fast-forwards the batch to one commit for the ticket. Git hooks and verification commands for the batch should be safe to run in transient checkouts.
+
+### Decisions and recovery
+
+| State | Lead action |
+| --- | --- |
+| `PENDING_USER_REVIEW` | Open the evidence path printed by the scheduler. After user approval, run `python3 scheduler.py --session s_abcdef --resume --approve-visual T-01`. |
+| Proposals pending | Review the proposals with `python3 .agents/scripts/proposals.py --ticket s_abcdef_T-01`, record each user decision with `--decide`, then use `--resume`. |
+| Dispatch exit `1`, `2`, `4`, `8` or `9` | Inspect the role log and resolve the error, provider limit, unexpected edits, spec issue or credentials. Then run `python3 scheduler.py --session s_abcdef --resume --retry T-01`. For exit `8`, fix the spec in the ticket checkout. The scheduler reviews it again and refreshes any frozen spec before implementation. Keep the reserved scope and visual-review requirement. |
+| Dispatch exit `6` | Obtain the user's decision, then run `python3 scheduler.py --session s_abcdef --resume --retry T-01 --reset T-01`. |
+| Dispatch exit `7` | Investigate the state-tamper report with the user. The scheduler halts the batch pending manual investigation. |
+| Combined apply or verification failure | Inspect the retained ticket worktree and integration log. After resolving the issue, use `--resume --retry T-01`. Changes to the ticket checkout go through implementation and audit again. |
+| Cleanup failure | Inspect the retained checkout and cleanup log, resolve the cause, then use `--resume --retry T-01`. |
+
+Scheduler checkpoints, role exit receipts, logs and managed worktrees live under `$(git rev-parse --git-common-dir)/aidlc-scheduler/<session>/`. The tracked board records each `DONE` with its integration commit. The scheduler reports interim approvals and failures from its checkpoint, and dispatch records its own outcomes in the shared state.
+
+After interruption, `--resume` consumes completed role receipts and reconciles a completed fast-forward. If a role has no receipt, inspect its log and Orca before acting. An original role that is still running can write the receipt when it exits. A permanently missing receipt, changed batch HEAD or uncertain checkout ownership requires Lead investigation before further scheduling. Keep the checkpoint and retained files available during recovery.
+
+Successful cleanup removes the disposable integration checkout and removes the ticket checkout when its audited content and owned artifacts account for the files there. The scheduler leaves failed integration attempts and checkouts with extra artifacts available for investigation. A run exits `0` when the batch is complete and `1` when tickets need attention or a safety check prevents progress.
 
 ## Status board
 

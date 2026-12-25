@@ -1,3 +1,11 @@
 {
-  "decisions": []
+  "decisions": [
+    {
+      "kind": "review:vague-step",
+      "decision": "added",
+      "where": "docs/ARCHITECTURE.md",
+      "note": "",
+      "at": "2026-12-25"
+    }
+  ]
 }

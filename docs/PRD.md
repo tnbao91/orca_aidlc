@@ -1,5 +1,5 @@
 # PRODUCT / GAME REQUIREMENTS DOCUMENT (PRD / GDD)
-- **Version:** `v1.0`
+- **Version:** `v1.1`
 - **Status:** `DRAFT`
 
 ## 1. Overview & Core Objectives
@@ -12,3 +12,6 @@
 - **Performance / Bundle Constraints:** [e.g., 60fps target, < 5MB asset budget]
 - **Security & Privacy:** [Auth, rate-limiting, input validation rules]
 - **Required Assets:** [List sprites, backgrounds, videos, BGM and SFX, and who provides each]
+
+## Template workflow
+One Lead coordinates concurrent independent tickets, handles approvals and integrates verified work serially. Bound concurrency, respect dependencies and retain failed work. No UI or assets.
