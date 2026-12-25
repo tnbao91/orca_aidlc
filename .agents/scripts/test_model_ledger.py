@@ -105,6 +105,19 @@ class FromDispatch(unittest.TestCase):
         rc, out = self.r.run(".agents/scripts/model_ledger.py", "--json", "--role", "implement")
         self.assertEqual(json.loads(out)[0]["implement"]["passed"], 1)
 
+    def test_role_implement_excludes_audit_rows_from_runs_and_raw_rows(self):
+        self.assertEqual(self.r.dispatch("implement")[0], 0)
+        self.assertEqual(self.r.dispatch("audit")[0], 0)
+        rc, out = self.r.run(".agents/scripts/model_ledger.py", "--json", "--role", "implement")
+        self.assertEqual(rc, 0, out)
+        summary = json.loads(out)
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary[0]["runs"], 1)
+        self.assertEqual(summary[0]["work_audited"]["passed"], 1)
+        rc, raw = self.r.run(".agents/scripts/model_ledger.py", "--rows", "--role", "implement")
+        self.assertEqual(rc, 0, raw)
+        self.assertEqual(len(raw.strip().splitlines()), 1)
+
 
 class Review(unittest.TestCase):
     def test_review_verdicts_are_recorded(self):

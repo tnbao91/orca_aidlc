@@ -48,7 +48,7 @@ def gate_findings(gate_err: str) -> list[tuple[str, str]]:
 def audit_findings(verdict: str) -> list[tuple[str, str]]:
     found = []
     for line in verdict.splitlines()[1:]:
-        if line.startswith("## "):
+        if line.startswith(("## ", "### ")):
             break
         m = AUDIT_FIX.match(line)
         if m:

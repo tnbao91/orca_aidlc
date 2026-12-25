@@ -286,19 +286,21 @@ def main() -> None:
     parser.add_argument("--rows", action="store_true", help="print the raw ledger lines instead")
     args = parser.parse_args()
     rows = read()
-    if args.role:
-        rows = [r for r in rows if r.get("role") == args.role or (args.role == "implement" and r.get("role") == "audit")]
     if args.ticket:
         rows = [r for r in rows if r.get("ticket") == args.ticket]
     if args.since:
         rows = [r for r in rows if str(r.get("started", "")) >= args.since]
+    role_rows = [r for r in rows if r.get("role") == args.role] if args.role else rows
     if args.rows:
-        for row in rows:
+        for row in role_rows:
             print(json.dumps(row, ensure_ascii=False))
         return
-    summary = summarize(rows)
-    if args.role:
-        summary = [m for m in summary if (m["implement"]["runs"] if args.role == "implement" else m[args.role]["runs"])]
+    summary = summarize(role_rows)
+    if args.role == "implement":
+        full_by_model = {m["model"]: m["work_audited"] for m in summarize(rows)}
+        for m in summary:
+            if m["model"] in full_by_model:
+                m["work_audited"] = full_by_model[m["model"]]
     print(json.dumps(summary, indent=2) if args.json else render(summary))
 
 

@@ -45,8 +45,10 @@ export const audio = {
         osc.stop(ctx.currentTime + seconds);
     },
     async decode(dataUri) {
-        const c = context();
+        const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+        const c = unlocked ? context() : (OAC ? new OAC(1, 1, 44100) : context());
         if (!c) return null;
+        if (!unlocked && c === ctx && typeof c.suspend === 'function') c.suspend();
         const bytes = Uint8Array.from(atob(dataUri.split(',')[1]), (ch) => ch.charCodeAt(0));
         return c.decodeAudioData(bytes.buffer);
     },

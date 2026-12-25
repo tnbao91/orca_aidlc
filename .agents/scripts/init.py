@@ -313,19 +313,19 @@ def check_agents(rep: Report, root: Path) -> dict:
         usable[name] = item
 
     providers = sorted({i["provider"] for i in usable.values()})
+    if not providers:
+        rep.fail("no agent in routing can run on this machine")
+        return {"remove": [], "efforts": {}, "lead": "", "providers_off": []}
     for p in sorted(enabled - set(providers)):
         if any(i.get("provider") == p for i in routing.get("catalog", [])):
             plan["providers_off"].append(p)
-    if not providers:
-        rep.fail("no agent in routing can run on this machine")
-    else:
-        rep.ok(f"{len(usable)} agents usable from {len(providers)} provider(s): {', '.join(providers)}")
-        tiers: dict[int, set[str]] = {}
-        for i in usable.values():
-            tiers.setdefault(int(i.get("tier", 0)), set()).add(i["provider"])
-        rep.info("by tier: " + "; ".join(f"{t}: {', '.join(sorted(ps))}" for t, ps in sorted(tiers.items())))
-        if len(providers) < 2:
-            rep.warn("only one provider: audits and retries use another model of the same company, a weaker check")
+    rep.ok(f"{len(usable)} agents usable from {len(providers)} provider(s): {', '.join(providers)}")
+    tiers: dict[int, set[str]] = {}
+    for i in usable.values():
+        tiers.setdefault(int(i.get("tier", 0)), set()).add(i["provider"])
+    rep.info("by tier: " + "; ".join(f"{t}: {', '.join(sorted(ps))}" for t, ps in sorted(tiers.items())))
+    if len(providers) < 2:
+        rep.warn("only one provider: audits and retries use another model of the same company, a weaker check")
     if lead and lead in usable:
         rep.ok(f"Lead agent: {lead}")
     elif usable:

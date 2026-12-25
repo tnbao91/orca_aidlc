@@ -50,13 +50,17 @@ namespace Aidlc.Gate
                 var report = BuildPipeline.BuildPlayer(options);
                 result.result = report.summary.result.ToString();
                 result.totalSize = report.summary.totalSize;
-                foreach (var step in report.steps)
+                if (report.steps != null)
                 {
-                    foreach (var message in step.messages)
+                    foreach (var step in report.steps)
                     {
-                        if (message.type == LogType.Error || message.type == LogType.Exception)
+                        if (step.messages == null) continue;
+                        foreach (var message in step.messages)
                         {
-                            result.errors.Add(message.content);
+                            if (message.type == LogType.Error || message.type == LogType.Exception)
+                            {
+                                result.errors.Add(message.content);
+                            }
                         }
                     }
                 }

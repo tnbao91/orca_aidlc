@@ -100,6 +100,12 @@ def has_worker_output(text: str) -> bool:
     return bool(REPORT_HEADINGS.search(text))
 
 
+FEEDBACK_SECTION = re.compile(
+    r"^## (?:GATE|VERIFY) FEEDBACK\b.*?(?=^## |\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
 def handoff_tamper(live_text: str, frozen_spec: str, frozen_tags: dict | None = None) -> list[str]:
     if not live_text.startswith(frozen_spec):
         return ["[HANDOFF TAMPER] The spec part of the handoff changed after dispatch froze it."]
@@ -107,8 +113,11 @@ def handoff_tamper(live_text: str, frozen_spec: str, frozen_tags: dict | None = 
     errors = []
     if appended.strip() and not appended.lstrip().startswith("## "):
         errors.append("[HANDOFF TAMPER] Text was added to the frozen spec section instead of a new ## section; dispatch ignores it.")
-    keys = {m.group(1).upper() for m in TAG_LINE.finditer(appended)}
-    keys |= {m.group(1).upper() for m in PRESET_TAG_LINE.finditer(appended) if PRESET_TAG_VALUES[m.group(1).upper()].match(m.group(2))}
+    # Dispatch appends raw gate/verify output inside ## GATE FEEDBACK / ## VERIFY FEEDBACK;
+    # test/linter output lines like "Status: 500" or "Failures: 2" are not handoff tamper.
+    worker_appended = FEEDBACK_SECTION.sub("", appended)
+    keys = {m.group(1).upper() for m in TAG_LINE.finditer(worker_appended)}
+    keys |= {m.group(1).upper() for m in PRESET_TAG_LINE.finditer(worker_appended) if PRESET_TAG_VALUES[m.group(1).upper()].match(m.group(2))}
     keys = sorted(keys)
     errors += [f"[HANDOFF TAMPER] '{k}:' written into the handoff after the spec was frozen; dispatch ignores it." for k in keys]
     if frozen_tags is not None and spec_tags(frozen_spec) != frozen_tags:
@@ -122,7 +131,16 @@ def usage_ledger(write: bool = True):
     path = directory / "usage.json"
     with open(directory / "usage.lock", "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        data = json.loads(path.read_text("utf-8")) if path.exists() else {"providers": {}}
+        data = None
+        if path.exists():
+            try:
+                loaded = json.loads(path.read_text("utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("providers"), dict):
+                    data = loaded
+            except (OSError, ValueError):
+                pass
+        if data is None:
+            data = {"providers": {}}
         yield data
         if write:
             tmp = path.with_suffix(".tmp")

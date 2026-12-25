@@ -206,9 +206,10 @@ def mail_for(raw: str, dispatch_id: str) -> tuple[bool, dict | None]:
         data = json.loads(raw or "")
     except ValueError:
         return dispatch_id in (raw or ""), None
-    messages = _messages(data)
-    if not messages:
+    raw_messages = _find(data, "messages", list)
+    if raw_messages is None:
         return dispatch_id in (raw or ""), None
+    messages = [m for m in raw_messages if isinstance(m, dict)]
     done = False
     escalation = None
     for message in messages:

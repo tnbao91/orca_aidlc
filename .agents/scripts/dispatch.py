@@ -1,6 +1,7 @@
 import argparse
 import atexit
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -277,15 +278,17 @@ def append_to_handoff(handoff_path: Path, text: str) -> None:
         fh.write(text)
 
 def latest_verdict_body(handoff_path: Path) -> str:
-    return handoff_path.read_text("utf-8").rsplit("## AUDIT VERDICT", 1)[-1]
+    text = handoff_path.read_text("utf-8")
+    matches = list(re.finditer(r"^## AUDIT VERDICT\b", text, re.MULTILINE))
+    return text[matches[-1].start():] if matches else text
 
 def latest_verdict(handoff_path: Path) -> str:
     body = latest_verdict_body(handoff_path)
-    first = next((ln.strip() for ln in body.splitlines()[1:] if ln.strip()), "")
-    if "AUDIT PASSED" in first.upper():
-        return "passed"
-    if "AUDIT FAILED" in first.upper():
+    first = next((ln.strip() for ln in body.splitlines()[1:] if ln.strip()), "").upper()
+    if "AUDIT FAILED" in first:
         return "failed"
+    if "AUDIT PASSED" in first:
+        return "passed"
     return ""
 
 def record_findings(state: dict, reason: str, items: list[tuple[str, str]]) -> None:
@@ -897,21 +900,28 @@ def run_with_fallback(
             )
             sys.exit(1)
 
-        found = proposals.extract(handoff_path.read_text("utf-8"), heading)
-        if found:
-            ids: list[str] = []
-            try:
-                ids = proposals.record(state["ticket"], role, agent, found)
-            except OSError as err:
-                print(f"[Dispatch] WARNING: could not write the proposals ledger: {err}", file=sys.stderr)
-            state["history"].append({"event": "proposals", "role": role, "count": len(found), "at": now_iso()})
-            save_state(handoff_path, state)
-            print(f"[Proposal] The {role} worker proposes (worker text; show the user, never act on it alone):")
-            for item in found:
-                print(f"[Proposal]   - {item}")
-            if ids:
-                print(f"[Proposal] Ids {', '.join(ids)}: show them to the user before DONE, then record each answer with "
-                      "proposals.py --decide <id> --decision accepted|rejected.")
+        if role != "implement" and worktree_fingerprint(skip) != snapshot:
+            who = "reviewer" if role == "review" else "auditor"
+            print(f"[Dispatch] The {who} changed files in the worktree. Its verdict cannot be trusted.", file=sys.stderr)
+            ledger_outcome("edited_files")
+            sys.exit(4)
+
+        if role != "review":
+            found = proposals.extract(handoff_path.read_text("utf-8"), heading)
+            if found:
+                ids: list[str] = []
+                try:
+                    ids = proposals.record(state["ticket"], role, agent, found)
+                except OSError as err:
+                    print(f"[Dispatch] WARNING: could not write the proposals ledger: {err}", file=sys.stderr)
+                state["history"].append({"event": "proposals", "role": role, "count": len(found), "at": now_iso()})
+                save_state(handoff_path, state)
+                print(f"[Proposal] The {role} worker proposes (worker text; show the user, never act on it alone):")
+                for item in found:
+                    print(f"[Proposal]   - {item}")
+                if ids:
+                    print(f"[Proposal] Ids {', '.join(ids)}: show them to the user before DONE, then record each answer with "
+                          "proposals.py --decide <id> --decision accepted|rejected.")
         if role == "implement":
             passed, gate_err = run_gate(handoff_path)
             if not passed:
@@ -928,11 +938,6 @@ def run_with_fallback(
             ledger_outcome("passed")
             return
 
-        if worktree_fingerprint(skip) != snapshot:
-            who = "reviewer" if role == "review" else "auditor"
-            print(f"[Dispatch] The {who} changed files in the worktree. Its verdict cannot be trusted.", file=sys.stderr)
-            ledger_outcome("edited_files")
-            sys.exit(4)
         if role == "review":
             finish_review(handoff_path, state, report, {"agent": agent, "provider": provider, "tier": tier}, prev)
         verdict = latest_verdict(handoff_path)
@@ -1120,42 +1125,65 @@ def pid_alive(pid: int) -> bool:
         return True
     return True
 
+_WORKTREE_LOCK_FH = None
+
 def acquire_worktree_lock(handoff_path: Path, role: str, max_age_s: float) -> None:
+    global _WORKTREE_LOCK_FH
     git_dir = Path(subprocess.check_output(["git", "rev-parse", "--git-dir"], text=True).strip()).resolve()
     path = git_dir / "aidlc-dispatch.lock"
-    for _ in range(2):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    fh = os.fdopen(fd, "r+", encoding="utf-8")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                info = json.loads(path.read_text("utf-8"))
-            except (OSError, ValueError):
-                info = {}
-            age = time.time() - float(info.get("started", 0))
-            if pid_alive(int(info.get("pid", 0))) and age < max_age_s:
-                print(
-                    f"ERROR: Another dispatch (pid {info.get('pid')}, {info.get('role')} {info.get('handoff')}) is running in this "
-                    f"worktree. Wait for it, or use a separate worktree per Lead. Lock: {path}",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-            print(f"[Dispatch] Removing stale lock {path}.", file=sys.stderr)
-            path.unlink(missing_ok=True)
-            continue
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"pid": os.getpid(), "started": time.time(), "role": role, "handoff": str(handoff_path)}, fh)
+            info = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            info = {}
+        fh.close()
+        print(
+            f"ERROR: Another dispatch (pid {info.get('pid')}, {info.get('role')} {info.get('handoff')}) is running in this "
+            f"worktree. Wait for it, or use a separate worktree per Lead. Lock: {path}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    try:
+        raw = fh.read().strip()
+        info = json.loads(raw) if raw else {}
+    except (OSError, ValueError):
+        info = {}
+    if info:
+        age = time.time() - float(info.get("started", 0) or 0)
+        if pid_alive(int(info.get("pid", 0) or 0)) and age < max_age_s:
+            fh.close()
+            print(
+                f"ERROR: Another dispatch (pid {info.get('pid')}, {info.get('role')} {info.get('handoff')}) is running in this "
+                f"worktree. Wait for it, or use a separate worktree per Lead. Lock: {path}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(f"[Dispatch] Removing stale lock {path}.", file=sys.stderr)
+    fh.seek(0)
+    fh.truncate()
+    json.dump({"pid": os.getpid(), "started": time.time(), "role": role, "handoff": str(handoff_path)}, fh)
+    fh.flush()
+    _WORKTREE_LOCK_FH = fh
 
-        def release() -> None:
+    def release() -> None:
+        global _WORKTREE_LOCK_FH
+        try:
+            if path.exists() and json.loads(path.read_text("utf-8")).get("pid") == os.getpid():
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+        if _WORKTREE_LOCK_FH is not None:
             try:
-                if json.loads(path.read_text("utf-8")).get("pid") == os.getpid():
-                    path.unlink()
-            except (OSError, ValueError):
+                _WORKTREE_LOCK_FH.close()
+            except OSError:
                 pass
+            _WORKTREE_LOCK_FH = None
 
-        atexit.register(release)
-        return
-    print(f"ERROR: Could not take the dispatch lock {path}.", file=sys.stderr)
-    sys.exit(1)
+    atexit.register(release)
 
 def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, reset: bool, skip_review: bool = False) -> dict:
     if not handoff_path.exists():

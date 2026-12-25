@@ -38,25 +38,39 @@ DEFAULT_KEEP = 50
 # Values that look like credentials. Replacements never add quotes or backslashes, so JSON stays valid.
 SECRET_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
     re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"),
     re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"),
     re.compile(r"\bya29\.[A-Za-z0-9_\-.]{20,}"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*"),
     re.compile(r"(?i)(?<=\bbearer )[A-Za-z0-9_\-.=+/]{12,}"),
+    re.compile(r"(?i)(?<=\bbasic )[A-Za-z0-9+/=]{12,}"),
+    re.compile(r"(?i)(?<=://)[^\s/@:]+:[^\s/@]+(?=@)"),
 )
 SECRET_KEYS = r"(?:api[_-]?key|apikey|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|authorization|session[_-]?key|cookie)"
 # "apiKey": "value"  (keeps the key and the quotes)
-JSON_SECRET = re.compile(rf'(?i)("{SECRET_KEYS}"\s*:\s*")((?:[^"\\]|\\.)*)(")')
-# API_KEY=value, api_key: value
-TEXT_SECRET = re.compile(rf"(?i)(\b[A-Za-z_]*{SECRET_KEYS}\s*[=:]\s*)([^\s\"',;}}]{{6,}})")
+JSON_SECRET = re.compile(rf'(?i)("(?:[A-Za-z0-9_-]*[_-])?{SECRET_KEYS}(?:[_-][A-Za-z0-9_-]*)?"\s*:\s*")((?:[^"\\]|\\.)*)(")')
+# API_KEY=value, API_KEY="value", api_key: 'value'
+TEXT_SECRET = re.compile(
+    rf"""(?i)(\b[A-Za-z_]*{SECRET_KEYS}[A-Za-z_]*\s*[=:]\s*)(?:"([^"\\]{{4,}})"|'([^'\\]{{4,}})'|([^\s"',;}}]{{6,}}))"""
+)
 # An address: the local part starts after a space, quote, bracket or line start (never after a backslash, so the
 # "n" of an escaped "\n@pytest.mark.parametrize" in raw JSON is not taken as one) and the domain has a dot.
 EMAIL = re.compile(r"(?<![\\A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}\b")
-SECRET_KEY_NAME = re.compile(rf"(?i)^[A-Za-z_]*{SECRET_KEYS}$")
+SECRET_KEY_NAME = re.compile(rf"(?i)^(?:[A-Za-z0-9_-]*[_-])?{SECRET_KEYS}(?:[_-][A-Za-z0-9_-]*)?$")
 
 
 HOME = str(Path.home())
+
+
+def _redact_text_secret(m: re.Match) -> str:
+    if m.group(2) is not None:
+        return m.group(1) + '"[redacted]"'
+    if m.group(3) is not None:
+        return m.group(1) + "'[redacted]'"
+    return m.group(1) + "[redacted]"
 
 
 def redact(text: str) -> str:
@@ -67,7 +81,7 @@ def redact(text: str) -> str:
     for pattern in SECRET_PATTERNS:
         text = pattern.sub("[redacted]", text)
     text = JSON_SECRET.sub(lambda m: m.group(1) + ("[redacted]" if m.group(2) else "") + m.group(3), text)
-    text = TEXT_SECRET.sub(lambda m: m.group(1) + "[redacted]", text)
+    text = TEXT_SECRET.sub(_redact_text_secret, text)
     return EMAIL.sub("[email]", text)
 
 
@@ -152,9 +166,10 @@ class Recorder:
             elif len(stdout) > MAX_STDOUT:
                 event["stdout"] = redact(stdout[:4000])
                 event["stdout_truncated"] = len(stdout)
+                self.last_stdout[key] = (digest, self.seq)
             else:
                 event["stdout"] = redact_output(stdout)
-            self.last_stdout[key] = (digest, self.seq)
+                self.last_stdout[key] = (digest, self.seq)
             stderr = res.stderr if isinstance(res.stderr, str) else ""
             if stderr:
                 event["stderr"] = redact(stderr[-20000:])

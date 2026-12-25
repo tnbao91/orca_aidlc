@@ -234,5 +234,62 @@ class AgentInstructionTest(unittest.TestCase):
         self.run_case("src/NOTES.md", False)
 
 
+class SecurityAndSyntaxTest(unittest.TestCase):
+    def test_os_system_and_modern_secrets_fail(self):
+        cases = [
+            ("src/a.py", 'import os\nos.system("ls")\n', "os.system"),
+            ("src/b.py", 'import subprocess\nsubprocess.check_output(cmd(), shell=True)\n', "shell=True"),
+            ("src/c.js", 'export const k = "sk-proj-1234567890abcdef123456";\n', "Hardcoded secret"),
+            ("src/d.js", 'export const p = "-----BEGIN PRIVATE KEY-----";\n', "Hardcoded secret"),
+        ]
+        for path, code, needle in cases:
+            with self.subTest(path=path):
+                repo = Repo([path])
+                try:
+                    repo.write(path, code)
+                    rc, out = repo.gate()
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn(needle, out)
+                finally:
+                    repo.close()
+
+    def test_template_interpolation_and_rust_lifetime_and_hash_syntax(self):
+        repo = Repo(["src/a.js"])
+        try:
+            repo.write("src/a.js", "class C { #count = 0; }\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 0, out)
+            repo.write("src/a.js", "const s = `${eval\n(x)}`;\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("eval/exec", out)
+        finally:
+            repo.close()
+
+        repo = Repo(["src/lib.rs"])
+        try:
+            repo.write("src/lib.rs", "#[derive(Debug)]\npub fn f<'a>(x: &'a str) -> &'a str { x }\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 0, out)
+            repo.write("src/lib.rs", "pub fn f<'a>(x: &'a str) { eval\n(x); }\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1, out)
+        finally:
+            repo.close()
+
+    def test_parse_spec_bullet_allowed_files_and_broad_dot_glob(self):
+        import check_slop
+        allowed, _ = check_slop.parse_spec("- **Allowed Files:** `src/a.ts`\n- `src/b.ts`\n- **Other:** x\n")
+        self.assertEqual(allowed, {"src/a.ts", "src/b.ts"})
+        repo = Repo(["**/*.*"])
+        try:
+            repo.write("src/a.js", "export const x = 1;\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("[BROAD SCOPE]", out)
+        finally:
+            repo.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

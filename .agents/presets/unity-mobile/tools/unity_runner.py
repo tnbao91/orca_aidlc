@@ -107,6 +107,10 @@ def tests_step(editor, project, work, timeout, test_platform):
         out.append(finding("FAIL", "U6", f"{counts['failed']} {test_platform} tests failed"))
     for s in skipped[:20]:
         out.append(finding("FAIL", "U6", f"{test_platform} test not run: {s}"))
+    if (counts["skipped"] or counts["inconclusive"]) and not skipped:
+        out.append(finding("FAIL", "U6", f"{test_platform} had {counts['skipped']} skipped and {counts['inconclusive']} inconclusive tests"))
+    if counts["total"] > 0 and counts["passed"] != counts["total"] and not out:
+        out.append(finding("FAIL", "U6", f"{test_platform}: only {counts['passed']}/{counts['total']} tests passed"))
     if not out:
         out.append(finding("INFO", "U6", f"{test_platform}: {counts['passed']}/{counts['total']} tests passed"))
     return out
@@ -121,7 +125,10 @@ def scan_step(editor, project, work, timeout):
         return [finding("FAIL", "U12", "the scene and prefab scan did not finish in time")]
     if not report.exists():
         return [finding("FAIL", "U12", f"the scene and prefab scan wrote no report (exit code {rc}); is Packages/com.aidlc.gate installed?")]
-    data = json.loads(report.read_text("utf-8"))
+    try:
+        data = json.loads(report.read_text("utf-8"))
+    except ValueError as err:
+        return [finding("FAIL", "U12", f"cannot read scan report {report.name}: {err}")]
     out = [finding("FAIL", "U12", f"{p.get('kind')}: {p.get('path')} {p.get('detail', '')}".strip()) for p in data.get("problems", [])]
     if not out:
         out.append(finding("INFO", "U12", f"scanned {data.get('scenes', 0)} scenes and {data.get('prefabs', 0)} prefabs"))
@@ -142,7 +149,10 @@ def build_step(editor, project, work, timeout, target):
         return [finding("FAIL", rule, f"{target} build did not finish in time")]
     if not result_file.exists():
         return [finding("FAIL", rule, f"{target} build wrote no result (exit code {rc}); see {work / f'build-{target}.log'}")]
-    data = json.loads(result_file.read_text("utf-8"))
+    try:
+        data = json.loads(result_file.read_text("utf-8"))
+    except ValueError as err:
+        return [finding("FAIL", rule, f"cannot read {target} build result {result_file.name}: {err}")]
     out = []
     if data.get("result") != "Succeeded":
         out.append(finding("FAIL", rule, f"{target} build {data.get('result', 'failed')}"))
@@ -159,7 +169,7 @@ def build_step(editor, project, work, timeout, target):
         if checked == 0:
             out.append(finding("FAIL", rule, "no 64-bit native libraries found in the .aab"))
         out.append(finding("WARN" if size_mb > 150 else "INFO", "U14", f".aab is {size_mb:.1f} MB"))
-    elif not output.exists():
+    elif not output.exists() or not (output / "Unity-iPhone.xcodeproj").exists():
         out.append(finding("FAIL", rule, f"iOS build did not export an Xcode project ({output})"))
     else:
         out.append(finding("INFO", rule, f"Xcode project exported to {output}; archive with Xcode 26 and upload by hand"))

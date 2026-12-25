@@ -29,11 +29,11 @@ namespace Aidlc.Gate
         {
             var outPath = GateArgs.Get("-aidlcOut", "aidlc-scan.json");
             var report = new Report();
-            try
+            foreach (var guid in AssetDatabase.FindAssets("t:Prefab", new[] { "Assets" }))
             {
-                foreach (var guid in AssetDatabase.FindAssets("t:Prefab", new[] { "Assets" }))
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                try
                 {
-                    var path = AssetDatabase.GUIDToAssetPath(guid);
                     var root = PrefabUtility.LoadPrefabContents(path);
                     try
                     {
@@ -45,12 +45,19 @@ namespace Aidlc.Gate
                     }
                     report.prefabs++;
                 }
-                foreach (var scene in EditorBuildSettings.scenes)
+                catch (Exception e)
                 {
-                    if (!scene.enabled)
-                    {
-                        continue;
-                    }
+                    report.problems.Add(new Problem { kind = "scan-error", path = path, detail = e.Message });
+                }
+            }
+            foreach (var scene in EditorBuildSettings.scenes)
+            {
+                if (!scene.enabled)
+                {
+                    continue;
+                }
+                try
+                {
                     var opened = EditorSceneManager.OpenScene(scene.path, OpenSceneMode.Single);
                     foreach (var root in opened.GetRootGameObjects())
                     {
@@ -58,10 +65,10 @@ namespace Aidlc.Gate
                     }
                     report.scenes++;
                 }
-            }
-            catch (Exception e)
-            {
-                report.problems.Add(new Problem { kind = "scan-error", path = "", detail = e.Message });
+                catch (Exception e)
+                {
+                    report.problems.Add(new Problem { kind = "scan-error", path = scene.path, detail = e.Message });
+                }
             }
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath)));
             File.WriteAllText(outPath, JsonUtility.ToJson(report, true));

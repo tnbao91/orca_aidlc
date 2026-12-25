@@ -17,6 +17,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE))
+import aidlc_state
 
 FAKE_ORCA = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -253,6 +255,18 @@ class StateHashTest(unittest.TestCase):
                 self.r.state.write_text("{not json")
                 self.assertIn("[STATE TAMPER]", read())
         self.r.state.write_text(good)
+
+
+    def test_gate_and_verify_feedback_do_not_trigger_handoff_tamper(self):
+        spec = "COMPLEXITY: LOW\nRISK: LOW\nMAX_NET_LINES: ~50\nVERIFY_CMD: true\n"
+        live = (
+            spec
+            + "\n## GATE FEEDBACK (failed attempt 1)\n```\nStatus: 500\nFailures: 2\n```\n"
+            + "\n## IMPLEMENTATION REPORT\nFixed.\n"
+        )
+        self.assertEqual(aidlc_state.handoff_tamper(live, spec), [])
+        tampered = live + "RISK: HIGH\n"
+        self.assertTrue(any("RISK:" in e for e in aidlc_state.handoff_tamper(tampered, spec)))
 
 
 if __name__ == "__main__":

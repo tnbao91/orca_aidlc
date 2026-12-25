@@ -197,7 +197,7 @@ async function networkFlow(browser, engineName, network, html, spec, opts, out) 
         let s = await state(page);
         const isMintegral = network === 'mintegral';
         const earlyCta = s.rects.filter((r) => r.role === 'cta');
-        if (earlyCta.length && !isMintegral) out.push(finding('FAIL', 'R8', label, 'a CTA is shown before the first gameplay interaction'));
+        if (earlyCta.length) out.push(finding('FAIL', 'R8', label, 'a CTA is shown before the first gameplay interaction'));
         const download = s.rects.find((r) => r.role === 'download');
         if (isMintegral && !download) out.push(finding('FAIL', 'R7', label, 'Mintegral persistent download button is missing'));
         if (!isMintegral && download) out.push(finding('FAIL', 'R7', label, 'download button is only for Mintegral'));
@@ -239,6 +239,13 @@ async function networkFlow(browser, engineName, network, html, spec, opts, out) 
         }
 
         if (needsEnd) {
+            for (const vp of VIEWPORTS) {
+                await page.setViewportSize(vp);
+                await sleep(250);
+                s = await state(page);
+                for (const v of safeZoneViolations(s.rects, s.vw, s.vh)) out.push(finding('FAIL', 'R9', label, `${vp.width}x${vp.height} (play): ${v}`));
+            }
+            await page.setViewportSize(VIEWPORTS[0]);
             await page.evaluate(() => window.__playable.skipToEnd());
             await sleep(800);
             s = await state(page);

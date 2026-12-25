@@ -23,29 +23,33 @@ async function main() {
     fs.mkdirSync(evidence, { recursive: true });
     const consoleErrors = [];
     const browser = await chromium.launch({ headless: true });
-    const context = await browser.newContext({
-        viewport: { width: 1280, height: 720 },
-        recordVideo: { dir: evidence, size: { width: 1280, height: 720 } },
-    });
-    const page = await context.newPage();
-
-    page.on('console', (msg) => {
-        if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => {
-        consoleErrors.push(err.message);
-    });
+    let context = null;
+    let page = null;
 
     let exitCode = 0;
     try {
+        context = await browser.newContext({
+            viewport: { width: 1280, height: 720 },
+            recordVideo: { dir: evidence, size: { width: 1280, height: 720 } },
+        });
+        page = await context.newPage();
+
+        page.on('console', (msg) => {
+            if (msg.type() === 'error') consoleErrors.push(msg.text());
+        });
+        page.on('pageerror', (err) => {
+            consoleErrors.push(err.message);
+        });
+
         await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
         await page.screenshot({ path: path.join(evidence, '01_initial.png'), fullPage: true });
 
         if (flow) {
             const flowModule = await import(pathToFileURL(path.resolve(flow)).href);
-            if (typeof flowModule.runFlow === 'function') {
-                await flowModule.runFlow(page, evidence);
+            if (typeof flowModule.runFlow !== 'function') {
+                throw new Error(`Flow module '${flow}' must export an async function runFlow(page, evidence)`);
             }
+            await flowModule.runFlow(page, evidence);
         } else {
             await page.waitForTimeout(1500);
         }
@@ -57,9 +61,15 @@ async function main() {
         exitCode = 1;
         console.error('E2E RUNNER FAILED:', err);
     } finally {
-        await page.screenshot({ path: path.join(evidence, 'final_state.png'), fullPage: true });
-        await context.close();
-        await browser.close();
+        if (page) {
+            try {
+                await page.screenshot({ path: path.join(evidence, 'final_state.png'), fullPage: true });
+            } catch (err) {
+                console.error('E2E RUNNER WARNING: could not capture final screenshot:', err.message);
+            }
+        }
+        if (context) await context.close().catch(() => {});
+        await browser.close().catch(() => {});
     }
 
     process.exit(exitCode);

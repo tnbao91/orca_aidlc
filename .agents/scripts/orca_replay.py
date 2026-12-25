@@ -54,11 +54,11 @@ def _dispatch_arg(argv: list[str]) -> str:
 
 def check(path: Path) -> list[str]:
     """Problems found re-reading one recording with the current parsers; [] when it replays cleanly."""
-    events = orca_record.read(path)
     try:
         lines = Path(path).read_text("utf-8").splitlines()
     except OSError as err:
         return [f"cannot read the recording: {err}"]
+    events = orca_record.read(path)
     calls = {e["seq"]: e for e in events if e.get("type") == "call"}
     derived = {e["of"]: e for e in events if e.get("type") == "derived"}
     problems: list[str] = []
@@ -76,7 +76,8 @@ def check(path: Path) -> list[str]:
         key = orca_record.command_key(argv)
         stdout = orca_record.stdout_of(events, call)
         got = derived.get(seq, {})
-        if "stdout_truncated" in call:
+        src = calls.get(call.get("same_stdout_as"), call)
+        if "stdout_truncated" in call or "stdout_truncated" in src:
             continue
         if "--json" in argv and call.get("exit") == 0 and stdout.strip() and not _parses(stdout):
             problems.append(f"call {seq} ({key}): its recorded reply is not valid JSON")
@@ -187,6 +188,17 @@ def _next(state: Path, key: str, calls: list[dict]) -> dict | None:
     return calls[pos]
 
 
+def _safe_worktree_path(name: str) -> Path:
+    root = Path.cwd().resolve()
+    raw = Path(name)
+    if raw.is_absolute():
+        raise ValueError(f"orca replay: refusing absolute path in recording: {name!r}")
+    resolved = (root / raw).resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"orca replay: refusing path outside worktree: {name!r}")
+    return resolved
+
+
 def redo_worker(events: list[dict], start_seq: int) -> None:
     """Do in this worktree what the worker started by call start_seq did: write its files, append its report."""
     did = next((e.get("dispatch_id", "") for e in events if e.get("type") == "derived" and e.get("of") == start_seq), "")
@@ -194,14 +206,16 @@ def redo_worker(events: list[dict], start_seq: int) -> None:
     if not end:
         return
     for name, text in (end.get("files") or {}).items():
-        path = Path(name)
+        path = _safe_worktree_path(name)
         if text is None:
             path.unlink(missing_ok=True)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
     if end.get("report") and end.get("report_added"):
-        with Path(end["report"]).open("a", encoding="utf-8") as fh:
+        report_path = _safe_worktree_path(end["report"])
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        with report_path.open("a", encoding="utf-8") as fh:
             fh.write(end["report_added"])
 
 

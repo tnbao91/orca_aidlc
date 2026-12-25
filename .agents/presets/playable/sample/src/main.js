@@ -37,7 +37,8 @@ function ctaRect() {
     }
     if (!state.touched) return null;
     const w = 150;
-    return { x: (state.w - w) / 2, y: state.h * 0.78, w, h: 48 };
+    const h = 48;
+    return { x: (state.w - w) / 2, y: Math.min(state.h * 0.78, state.h * 0.88 - h), w, h };
 }
 
 function scoreRect() {
@@ -65,14 +66,17 @@ function endGame() {
 bridge.setEndHook(endGame);
 
 canvas.addEventListener('pointerup', (event) => {
-    if (bridge.paused) return;
+    const startedOnCta = state.downOnCta;
+    state.downOnCta = false;
+    if (bridge.paused || !startedOnCta) return;
     if (inside({ x: event.clientX, y: event.clientY }, ctaRect())) bridge.cta();
 });
 
 canvas.addEventListener('pointerdown', (event) => {
     if (bridge.paused) return;
     const p = { x: event.clientX, y: event.clientY };
-    if (inside(p, ctaRect()) || state.phase !== 'play') return;
+    state.downOnCta = Boolean(inside(p, ctaRect()));
+    if (state.downOnCta || state.phase !== 'play') return;
     state.touched = true;
     bridge.progress();
     for (let i = state.bubbles.length - 1; i >= 0; i -= 1) {

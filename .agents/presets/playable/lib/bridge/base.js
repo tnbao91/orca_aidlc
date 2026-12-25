@@ -1,6 +1,8 @@
 const handlers = { start: [], pause: [], resume: [] };
 const hiddenReasons = new Set();
+if (typeof document !== 'undefined' && document.hidden) hiddenReasons.add('document');
 let started = false;
+let startRequested = false;
 let closed = false;
 let paused = false;
 let phase = 'idle';
@@ -16,7 +18,10 @@ function emit(kind) {
 
 function syncPause() {
     const shouldPause = closed || hiddenReasons.size > 0;
-    if (!started) return;
+    if (!started) {
+        if (startRequested && !shouldPause) signals.start();
+        return;
+    }
     if (shouldPause && !paused) {
         paused = true;
         emit('pause');
@@ -29,6 +34,7 @@ function syncPause() {
 export const signals = {
     start() {
         if (started || closed) return;
+        startRequested = true;
         if (hiddenReasons.size > 0) return;
         started = true;
         phase = 'play';
