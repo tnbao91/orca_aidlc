@@ -53,7 +53,7 @@
     {
       "id": "T-HOTFIX-01",
       "title": "Check worker health at 60 seconds and stop failed workers before fallback",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [
         "T-04"
       ],
@@ -92,6 +92,11 @@
       "proposal": "p3af5d7b6",
       "status": "DEFERRED",
       "title": "Use atomic writes for the learned-rule decision ledger in learn_rules.py."
+    },
+    {
+      "proposal": "p9ac08cfb",
+      "status": "DEFERRED",
+      "title": "Expose an explicit dispatch worker lifecycle hook."
     }
   ]
 }

@@ -192,7 +192,7 @@ class BatchTest(unittest.TestCase):
         self.git("init", "-q", "-b", "feat/batch")
         self.git("config", "user.name", "Scheduler Test")
         self.git("config", "user.email", "test@example.com")
-        for name in ("scheduler.py", "scheduler_core.py"):
+        for name in ("scheduler.py", "scheduler_core.py", "worker_guard.py"):
             shutil.copyfile(SCRIPTS.parents[1] / name, self.root / name)
         scripts = self.root / ".agents/scripts"
         scripts.mkdir(parents=True)
