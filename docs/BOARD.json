@@ -5,13 +5,20 @@
     {
       "id": "T-01",
       "title": "Parallel ticket scheduler and integration",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [],
       "prd_version": "v1.1",
       "arch_version": "v1.1",
       "complexity": "HIGH",
       "risk": "MEDIUM",
       "visual_review": "NOT_REQUIRED"
+    }
+  ],
+  "followups": [
+    {
+      "proposal": "pb888d387",
+      "title": "Show scheduler checkpoints for paused reviews and stopped tickets in board.py",
+      "status": "DEFERRED"
     }
   ]
 }
