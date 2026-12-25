@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.1",
-  "arch_version": "v1.1",
+  "prd_version": "v1.2",
+  "arch_version": "v1.2",
   "tickets": [
     {
       "id": "T-01",
@@ -12,13 +12,43 @@
       "complexity": "HIGH",
       "risk": "MEDIUM",
       "visual_review": "NOT_REQUIRED"
-    }
-  ],
-  "followups": [
+    },
     {
-      "proposal": "pb888d387",
-      "title": "Show scheduler checkpoints for paused reviews and stopped tickets in board.py",
-      "status": "DEFERRED"
+      "id": "T-02",
+      "title": "Interactive Inbox queue, delivery and types",
+      "status": "PENDING",
+      "depends_on": [],
+      "prd_version": "v1.2",
+      "arch_version": "v1.2",
+      "complexity": "HIGH",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-03",
+      "title": "Integrate plugin decisions and scheduler board checkpoints (pb888d387)",
+      "status": "PENDING",
+      "depends_on": [
+        "T-02"
+      ],
+      "prd_version": "v1.2",
+      "arch_version": "v1.2",
+      "complexity": "MEDIUM",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-04",
+      "title": "Inbox actions and verified progress UI",
+      "status": "PENDING",
+      "depends_on": [
+        "T-03"
+      ],
+      "prd_version": "v1.2",
+      "arch_version": "v1.2",
+      "complexity": "MEDIUM",
+      "risk": "MEDIUM",
+      "visual_review": "REQUIRED"
     }
   ]
 }
