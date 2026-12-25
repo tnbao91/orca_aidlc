@@ -86,9 +86,9 @@ function extractCleanModelId(row: ModelLedgerRow): string {
 
 function toLedgerTableRow(row: ModelLedgerRow): TableRow {
   const modelId = extractCleanModelId(row)
-  const rev = (row.reviewOk ?? 0) + (row.reviewNeedsWork ?? 0)
-  const impl = row.implPassed + row.implFailed
-  const audit = row.auditPassed + row.auditFailed
+  const rev = row.reviewRuns ?? ((row.reviewOk ?? 0) + (row.reviewNeedsWork ?? 0))
+  const impl = row.implRuns ?? (row.implPassed + row.implFailed)
+  const audit = row.auditRuns ?? (row.auditPassed + row.auditFailed)
   return {
     key: `${row.provider}:${row.agent}:${row.model}`,
     cells: {

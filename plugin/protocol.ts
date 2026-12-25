@@ -81,10 +81,13 @@ export type ModelLedgerRow = {
   agent: string
   provider: string
   runs: number
+  implRuns?: number
   implPassed: number
   implFailed: number
+  auditRuns?: number
   auditPassed: number
   auditFailed: number
+  reviewRuns?: number
   reviewOk?: number
   reviewNeedsWork?: number
   medianSeconds: number | null
