@@ -71,9 +71,9 @@ def gitignore_findings(repo_root: Path, project_rel: str):
     prefix = "" if project_rel in ("", ".") else project_rel.rstrip("/") + "/"
     for probe in GITIGNORE_PROBES:
         path = prefix + probe
-        if git("check-ignore", "-q", "--no-index", path, cwd=repo_root).returncode != 0:
+        if git("-c", "core.excludesFile=/dev/null", "check-ignore", "-q", "--no-index", path, cwd=repo_root).returncode != 0:
             out.append(finding("FAIL", "U2", f".gitignore does not ignore {path.rsplit('/x', 1)[0] if path.endswith('/x') else path}"))
-    for f in git("ls-files", cwd=repo_root).stdout.splitlines():
+    for f in git("-c", "core.quotePath=false", "ls-files", cwd=repo_root).stdout.splitlines():
         if f.startswith(prefix) and GENERATED.search(f[len(prefix):]):
             out.append(finding("FAIL", "U2", f"generated file is tracked: {f}"))
             break
@@ -81,8 +81,8 @@ def gitignore_findings(repo_root: Path, project_rel: str):
 
 
 def changed_files(repo_root: Path, base: str):
-    diff = git("diff", "--name-status", "-M", base, cwd=repo_root).stdout.splitlines()
-    untracked = git("ls-files", "--others", "--exclude-standard", cwd=repo_root).stdout.splitlines()
+    diff = git("-c", "core.quotePath=false", "diff", "--name-status", "-M", base, cwd=repo_root).stdout.splitlines()
+    untracked = git("-c", "core.quotePath=false", "-c", "core.excludesFile=/dev/null", "ls-files", "--others", "--exclude-standard", cwd=repo_root).stdout.splitlines()
     changes = []
     for line in diff:
         parts = line.split("\t")

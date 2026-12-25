@@ -189,6 +189,21 @@ class Replay(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("AUDIT PASSED", out)
 
+    def test_redo_worker_refuses_path_traversal_and_redacts_secrets(self):
+        events = [
+            {"type": "derived", "of": 1, "dispatch_id": "d-1"},
+            {"type": "worker_end", "dispatch": "d-1", "files": {"../outside.txt": "nope"}},
+        ]
+        with self.assertRaises(ValueError):
+            orca_replay.redo_worker(events, 1)
+        self.assertEqual(orca_replay.check(Path("/nonexistent/recording.jsonl"))[0][:25], "cannot read the recording")
+        text = 'API_KEY="my-secret-value" AKIAIOSFODNN7EXAMPLE https://alice:hunter2@example.com'
+        red = orca_record.redact(text)
+        self.assertNotIn("my-secret-value", red)
+        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", red)
+        self.assertNotIn("hunter2", red)
+        self.assertEqual(orca_record._redact_tree({"aws_secret_access_key": "topsecret"}), {"aws_secret_access_key": "[redacted]"})
+
 
 class Fixtures(unittest.TestCase):
     def test_real_recordings_still_read_the_same(self):

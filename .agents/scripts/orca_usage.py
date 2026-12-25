@@ -99,7 +99,8 @@ def parse_rate_limits(stdout: str) -> dict | None:
         data = json.loads(stdout)
     except json.JSONDecodeError:
         return None
-    limits = (data.get("result") or {}).get("rateLimits") if isinstance(data, dict) else None
+    result = data.get("result") if isinstance(data, dict) else None
+    limits = result.get("rateLimits") if isinstance(result, dict) else None
     return limits if isinstance(limits, dict) else None
 
 
@@ -111,10 +112,10 @@ def _window_used(window, now_ms: float) -> tuple[float, float | None] | None:
     if not isinstance(window, dict):
         return None
     used = window.get("usedPercent")
-    if not isinstance(used, (int, float)):
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
         return None
     reset = window.get("resetsAt")
-    reset = reset if isinstance(reset, (int, float)) else None
+    reset = reset if not isinstance(reset, bool) and isinstance(reset, (int, float)) else None
     if reset is not None and reset <= now_ms:
         return 0.0, None
     return float(used), reset

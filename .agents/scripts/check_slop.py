@@ -143,9 +143,9 @@ def resolve_base(base: str) -> str | None:
     return base if is_ancestor else None
 
 def get_changed_files(base: str, own_paths: tuple[str, ...]) -> list[str]:
-    tracked = subprocess.check_output(["git", "diff", "--name-only", base], text=True).splitlines()
+    tracked = subprocess.check_output(["git", "-c", "core.quotePath=false", "diff", "--name-only", base], text=True).splitlines()
     untracked = subprocess.check_output(
-        ["git", "ls-files", "--others", "--exclude-standard"], text=True
+        ["git", "-c", "core.quotePath=false", "-c", "core.excludesFile=/dev/null", "ls-files", "--others", "--exclude-standard"], text=True
     ).splitlines()
 
     all_files = {
