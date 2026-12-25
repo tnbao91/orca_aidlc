@@ -109,9 +109,41 @@ function getLiveModelsForAgent(agentInfo: InstalledAgentInfo | undefined): Insta
   return agentInfo.models.map((id) => ({ id, label: id, efforts: ['low', 'medium', 'high'] }))
 }
 
-function defaultAliasFromModel(modelId: string): string {
-  const parts = modelId.toLowerCase().replace(/[^a-z0-9-]+/g, '-').split('-').filter(Boolean)
-  return parts[parts.length - 1] ?? modelId.toLowerCase()
+const VENDOR_PREFIXES = new Set(['claude', 'gpt', 'gemini', 'openai', 'anthropic', 'google', 'pro'])
+const VERSION_TOKEN_RE = /^(?:v?\d+(?:\.\d+)*|\d{8}|preview|latest)$/
+
+export function extractModelVersion(modelId: string): number[] {
+  const nums: number[] = []
+  for (const part of modelId.toLowerCase().split(/[-_/]/)) {
+    const cleaned = part.startsWith('v') && /^\d/.test(part.slice(1)) ? part.slice(1) : part
+    if (/^\d{8}$/.test(cleaned)) continue
+    if (/^\d+(?:\.\d+)*$/.test(cleaned)) {
+      for (const seg of cleaned.split('.')) {
+        const n = Number(seg)
+        if (Number.isFinite(n)) nums.push(n)
+      }
+    }
+  }
+  return nums
+}
+
+export function compareVersions(a: number[], b: number[]): number {
+  const len = Math.max(a.length, b.length)
+  for (let i = 0; i < len; i += 1) {
+    const va = a[i] ?? 0
+    const vb = b[i] ?? 0
+    if (va !== vb) return va - vb
+  }
+  return a.length - b.length
+}
+
+export function defaultAliasFromModel(modelId: string): string {
+  const raw = modelId.toLowerCase().replace(/^[^/]+\//, '')
+  const tokens = raw.split(/[-_]+/).filter(Boolean)
+  const words = tokens.filter((t) => !VERSION_TOKEN_RE.test(t) && !VENDOR_PREFIXES.has(t))
+  if (words.length > 0) return words.join('-')
+  const nonVersion = tokens.filter((t) => !VERSION_TOKEN_RE.test(t))
+  return nonVersion.length > 0 ? nonVersion.join('-') : raw.replace(/[^a-z0-9-]+/g, '-')
 }
 
 function inferTierFromModel(modelId: string): number {
@@ -124,6 +156,86 @@ function inferTierFromModel(modelId: string): number {
 }
 
 const SYNC_AGENT_IDS = new Set(['claude', 'codex', 'antigravity'])
+
+function isNativeModelForAgent(orcaAgent: string, modelId: string): boolean {
+  const lower = modelId.toLowerCase()
+  if (orcaAgent === 'antigravity') {
+    if (lower.startsWith('claude-') || lower.startsWith('gpt-') || lower.includes('orchestrator')) return false
+  }
+  return true
+}
+
+export function syncLatestModels(
+  draft: RoutingData,
+  config: OrcaConfigData,
+  installedList: InstalledAgentInfo[]
+): { routing: RoutingData; config: OrcaConfigData; added: number; updated: number; removed: number } {
+  const bestByAgentFamily = new Map<string, { orcaAgent: string; provider: string; alias: string; detail: InstalledModelInfo; version: number[] }>()
+  for (const inst of installedList) {
+    if (!SYNC_AGENT_IDS.has(inst.id)) continue
+    const provider = AGENT_TO_PROVIDER[inst.id] ?? inst.id
+    for (const detail of getLiveModelsForAgent(inst)) {
+      if (!isNativeModelForAgent(inst.id, detail.id)) continue
+      const alias = defaultAliasFromModel(detail.id)
+      const version = extractModelVersion(detail.id)
+      const key = `${inst.id}:${alias}`
+      const prev = bestByAgentFamily.get(key)
+      if (!prev || compareVersions(version, prev.version) > 0) {
+        bestByAgentFamily.set(key, { orcaAgent: inst.id, provider, alias, detail, version })
+      }
+    }
+  }
+
+  const nextAgents: Record<string, AgentConfigEntry> = {}
+  const nextCatalog: CatalogEntry[] = []
+  const nextProviders = { ...draft.providers }
+  const nextSub = [...draft.provider_groups.subscription]
+  const nextPayg = [...draft.provider_groups.payg]
+  const prevByAlias = new Map(draft.catalog.map((c) => [c.agent, { entry: c, cfg: config.agents[c.agent] }]))
+  const keptAliases = new Set<string>()
+  let added = 0
+  let updated = 0
+
+  for (const item of bestByAgentFamily.values()) {
+    const { orcaAgent, provider, alias, detail } = item
+    if (!(provider in nextProviders)) nextProviders[provider] = true
+    if (!nextSub.includes(provider) && !nextPayg.includes(provider)) nextSub.push(provider)
+    const existing = prevByAlias.get(alias)
+    const efforts = detail.efforts.length > 0 ? detail.efforts : (existing?.cfg?.efforts ?? ['low', 'medium', 'high'])
+    nextAgents[alias] = {
+      ...(existing?.cfg ? { command_template: existing.cfg.command_template } : {}),
+      provider,
+      orca_agent: orcaAgent,
+      model: detail.id,
+      efforts,
+    }
+    const tier = existing?.entry.tier ?? inferTierFromModel(detail.id)
+    nextCatalog.push({ agent: alias, provider, tier })
+    keptAliases.add(alias)
+    if (!existing) added += 1
+    else if (existing.cfg?.model !== detail.id) updated += 1
+  }
+
+  let removed = 0
+  for (const [alias] of prevByAlias) {
+    if (!keptAliases.has(alias)) removed += 1
+  }
+
+  nextCatalog.sort((a, b) => a.tier - b.tier || a.provider.localeCompare(b.provider) || a.agent.localeCompare(b.agent))
+  const nextLead = keptAliases.has(config.defaultLead) ? config.defaultLead : (nextCatalog[0]?.agent ?? config.defaultLead)
+  return {
+    routing: {
+      ...draft,
+      providers: nextProviders,
+      provider_groups: { subscription: nextSub, payg: nextPayg },
+      catalog: nextCatalog,
+    },
+    config: { defaultLead: nextLead, agents: nextAgents },
+    added,
+    updated,
+    removed,
+  }
+}
 
 export function RoutingTab({
   snapshot, draft, configDraft, numericDrafts, addModelForm,
@@ -170,63 +282,13 @@ export function RoutingTab({
 
   const handleSyncModels = () => {
     if (!draft || !effectiveConfig || !onChangeConfigDraft) return
-    const nextAgents: Record<string, AgentConfigEntry> = { ...effectiveConfig.agents }
-    const nextCatalog: CatalogEntry[] = []
-    const existingModelKeys = new Set<string>()
-    let removed = 0
-    for (const entry of draft.catalog) {
-      const cfg = nextAgents[entry.agent]
-      if (!cfg) {
-        removed += 1
-        continue
-      }
-      const inst = installedList.find((item) => item.id === cfg.orca_agent)
-      if (!inst || !inst.models.includes(cfg.model)) {
-        removed += 1
-        continue
-      }
-      const detail = getLiveModelsForAgent(inst).find((m) => m.id === cfg.model)
-      if (detail && detail.efforts.length > 0) {
-        nextAgents[entry.agent] = { ...cfg, efforts: detail.efforts }
-      }
-      existingModelKeys.add(`${cfg.orca_agent}:${cfg.model}`)
-      nextCatalog.push(entry)
-    }
-    const nextProviders = { ...draft.providers }
-    const nextSub = [...draft.provider_groups.subscription]
-    const nextPayg = [...draft.provider_groups.payg]
-    let added = 0
-    for (const inst of installedWithModels) {
-      if (!SYNC_AGENT_IDS.has(inst.id)) continue
-      const provider = AGENT_TO_PROVIDER[inst.id] ?? inst.id
-      if (!(provider in nextProviders)) nextProviders[provider] = true
-      if (!nextSub.includes(provider) && !nextPayg.includes(provider)) nextSub.push(provider)
-      for (const detail of getLiveModelsForAgent(inst)) {
-        const key = `${inst.id}:${detail.id}`
-        if (existingModelKeys.has(key)) continue
-        let alias = defaultAliasFromModel(detail.id)
-        if (alias in nextAgents) alias = detail.id.toLowerCase().replace(/[^a-z0-9-]+/g, '-')
-        nextAgents[alias] = {
-          provider,
-          orca_agent: inst.id,
-          model: detail.id,
-          efforts: detail.efforts.length > 0 ? detail.efforts : ['low', 'medium', 'high'],
-        }
-        nextCatalog.push({ agent: alias, provider, tier: inferTierFromModel(detail.id) })
-        existingModelKeys.add(key)
-        added += 1
-      }
-    }
-    nextCatalog.sort((a, b) => a.tier - b.tier || a.provider.localeCompare(b.provider) || a.agent.localeCompare(b.agent))
-    onChangeConfigDraft({ ...effectiveConfig, agents: nextAgents })
-    onChangeDraft({
-      ...draft,
-      providers: nextProviders,
-      provider_groups: { subscription: nextSub, payg: nextPayg },
-      catalog: nextCatalog,
-    })
+    const result = syncLatestModels(draft, effectiveConfig, installedList)
+    onChangeConfigDraft(result.config)
+    onChangeDraft(result.routing)
     if (onSyncNotice) {
-      onSyncNotice(`Synced latest models (+${added} added, -${removed} removed). Click Save Routing to apply.`)
+      onSyncNotice(
+        `Synced latest models (+${result.added} new, ~${result.updated} upgraded, -${result.removed} removed). Click Save Routing to apply.`
+      )
     }
   }
 
@@ -303,7 +365,7 @@ export function RoutingTab({
                           Move to {nextGroup}
                         </Button>
                         <Switch
-                          label={provider}
+                          label={enabled ? 'On' : 'Off'}
                           checked={enabled}
                           onChange={(checked) => onChangeDraft({ ...draft, providers: { ...draft.providers, [provider]: checked } })}
                         />

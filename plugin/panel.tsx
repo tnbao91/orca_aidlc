@@ -1,8 +1,8 @@
 import { atom, read, set, update, plugin, Stack, Row, Text, Heading, Badge, Card, Tabs, Tab, Button, type PanelContext } from 'orca'
 import type {
   WorkspaceSnapshot, BoardData, UsageSnapshot, ModelLedgerSummary, ModelLedgerFilter,
-  RoutingSnapshot, RoutingData, OrcaConfigData, InboxSnapshot, InitInput, UpgradePlanResult,
-  BisectInput, JobDoneEvent, JobStartResult, ProposalDecideInput, LearnedRuleDecideInput,
+  RoutingSnapshot, RoutingData, OrcaConfigData, InboxSnapshot, InitInput,
+  JobDoneEvent, JobStartResult, ProposalDecideInput, LearnedRuleDecideInput,
 } from './protocol.ts'
 import { BoardTab } from './ui/board-tab.tsx'
 import { UsageTab } from './ui/usage-tab.tsx'
@@ -38,9 +38,6 @@ const inboxBusyKey = atom<string | null>(null)
 const inboxNotes = atom<Record<string, string>>({})
 const inboxRuleWhere = atom<Record<string, string>>({})
 const initForm = atom<InitInput>({ mode: 'check', folder: '.' })
-const upgradePlan = atom<UpgradePlanResult | null>(null)
-const upgradePlanLoading = atom(false)
-const bisectForm = atom<BisectInput>({ cmd: '' })
 const activeJobId = atom<string | null>(null)
 const jobOutput = atom('')
 const lastJob = atom<JobDoneEvent | null>(null)
@@ -111,7 +108,6 @@ export function setup(ctx: PanelContext): void {
     if (!read(jobOutput)) set(jobOutput, event.output)
     run(async () => {
       await loadBoard()
-      if (event.kind === 'upgrade_apply') set(upgradePlan, await plugin.request('ops.upgradePlan', { diff: false }))
     })
   }))
   ctx.subscriptions.push(plugin.on('board.alert', (event) => set(bannerMessage, event.message)))
@@ -163,7 +159,7 @@ export default function Panel() {
       <Tab value="usage" label="Usage & Models"><UsageTab usage={read(usage)} ledger={read(ledger)} filter={read(ledgerFilter)} sinceDraft={read(ledgerSinceDraft)} showUninstalled={read(showUninstalled)} cooldownMessage={read(cooldownMessage)} loading={read(usageLoading)} clearingProvider={read(clearingProvider)} onRefresh={() => run(loadUsage)} onClearCooldown={clearCooldown} onFilterChange={(next) => { set(ledgerFilter, next); run(loadLedgerOnly) }} onSinceDraftChange={(val) => set(ledgerSinceDraft, val)} onToggleShowUninstalled={(next) => set(showUninstalled, next)} /></Tab>
       <Tab value="routing" label="Routing"><RoutingTab snapshot={read(routingSnapshot)} draft={read(routingDraft)} configDraft={read(routingConfigDraft)} numericDrafts={read(routingNumDrafts)} addModelForm={read(addModelForm)} loading={read(routingLoading)} saving={read(routingSaving)} saveMessage={read(routingSaveMessage)} onChangeDraft={(next) => set(routingDraft, next)} onChangeConfigDraft={(next) => set(routingConfigDraft, next)} onChangeNumericDraft={(key, value) => update(routingNumDrafts, (curr) => ({ ...curr, [key]: value }))} onChangeAddModelForm={(next) => set(addModelForm, next)} onSyncNotice={(msg) => set(routingSaveMessage, msg)} onSave={saveRouting} onReload={() => run(loadRouting)} /></Tab>
       <Tab value="inbox" label="Inbox"><InboxTab inbox={read(inbox)} includeDecided={read(includeDecided)} loading={read(inboxLoading)} busyKey={read(inboxBusyKey)} notes={read(inboxNotes)} ruleWhere={read(inboxRuleWhere)} onToggleIncludeDecided={(next) => { set(includeDecided, next); run(loadInbox) }} onNoteChange={(key, value) => update(inboxNotes, (current) => ({ ...current, [key]: value }))} onRuleWhereChange={(key, value) => update(inboxRuleWhere, (current) => ({ ...current, [key]: value }))} onDecideProposal={decideProposal} onDecideRule={decideRule} onOpenFile={openFile} onRefresh={() => run(loadInbox)} /></Tab>
-      <Tab value="setup" label="Setup & Upgrade"><SetupTab workspacePath={ws?.path ?? null} hasAidlc={ws?.hasAidlc ?? false} initForm={read(initForm)} upgradePlan={read(upgradePlan)} bisectForm={read(bisectForm)} jobRunning={read(activeJobId) !== null || read(upgradePlanLoading)} jobOutput={read(jobOutput)} lastJob={read(lastJob)} onInitFormChange={(next) => set(initForm, next)} onRunInit={() => startJob(() => plugin.request('ops.init', read(initForm)))} onRunUpgradePlan={(diff) => run(async () => { set(upgradePlanLoading, true); try { set(upgradePlan, await plugin.request('ops.upgradePlan', { diff }, { timeoutMs: 120_000 })) } finally { set(upgradePlanLoading, false) } })} onRunUpgradeApply={() => startJob(() => plugin.request('ops.upgradeApply', undefined))} onBisectFormChange={(next) => set(bisectForm, next)} onRunBisect={() => startJob(() => plugin.request('ops.bisect', read(bisectForm)))} onOpenFile={openFile} /></Tab>
+      <Tab value="setup" label="Setup"><SetupTab workspacePath={ws?.path ?? null} hasAidlc={ws?.hasAidlc ?? false} initForm={read(initForm)} jobRunning={read(activeJobId) !== null} jobOutput={read(jobOutput)} lastJob={read(lastJob)} onInitFormChange={(next) => set(initForm, next)} onRunInit={() => startJob(() => plugin.request('ops.init', read(initForm)))} onOpenFile={openFile} /></Tab>
     </Tabs>
   </Stack>
 }

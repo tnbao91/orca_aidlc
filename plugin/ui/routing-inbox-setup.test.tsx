@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, mount, test } from 'orca/testing'
 import type {
-  BisectInput, InboxSnapshot, InitInput, JobDoneEvent, LearnedRuleDecideInput,
-  ProposalDecideInput, RoutingData, RoutingSnapshot, UpgradePlanResult,
+  InboxSnapshot, InitInput, JobDoneEvent, LearnedRuleDecideInput,
+  ProposalDecideInput, RoutingData, RoutingSnapshot,
 } from '../protocol.ts'
 import { InboxTab } from './inbox-tab.tsx'
-import { RoutingTab } from './routing-tab.tsx'
+import { RoutingTab, syncLatestModels } from './routing-tab.tsx'
 import { SetupTab } from './setup-tab.tsx'
 
 function makeRoutingData(): RoutingData {
@@ -82,7 +82,7 @@ describe('RoutingTab', () => {
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.rowsOf({ type: 'Table', label: 'Catalog' }), ['claude:anthropic:0', 'gemini:google:1'])
 
-    await panel.toggle({ type: 'Switch', label: 'anthropic' })
+    await panel.toggle({ type: 'Switch', label: 'On' })
     await panel.press({ type: 'Button', text: 'Save Routing' })
 
     assert.equal(drafts.length, 1)
@@ -91,6 +91,44 @@ describe('RoutingTab', () => {
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.errors, [])
     await panel.unmount()
+  })
+
+  test('syncLatestModels picks highest version per model family with clean aliases', () => {
+    const draft = makeRoutingData()
+    const config = makeRoutingSnapshot(draft).config!
+    const synced = syncLatestModels(draft, config, [
+      {
+        id: 'claude',
+        name: 'Claude',
+        models: ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-4-8', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
+      },
+      {
+        id: 'codex',
+        name: 'Codex',
+        models: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.6-luna'],
+      },
+      {
+        id: 'antigravity',
+        name: 'Antigravity',
+        models: ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium', 'claude-opus-5-5', 'gemini-pro-orchestrator'],
+      },
+    ])
+
+    const byAgent = Object.fromEntries(synced.routing.catalog.map((c) => [c.agent, synced.config.agents[c.agent]?.model]))
+    assert.deepEqual(byAgent, {
+      fable: 'claude-fable-5-2',
+      opus: 'claude-opus-5-6',
+      sonnet: 'claude-sonnet-5-6',
+      haiku: 'claude-haiku-5-5',
+      astra: 'gpt-6.3-astra',
+      sol: 'gpt-6.2-sol',
+      terra: 'gpt-6.1-terra',
+      luna: 'gpt-6-luna',
+      carbon: 'gemini-4-carbon',
+      neon: 'gemini-4-neon',
+      hydrogen: 'gemini-4-hydrogen',
+      helium: 'gemini-helium',
+    })
   })
 })
 
@@ -104,7 +142,7 @@ describe('InboxTab', () => {
     const panel = await mount(() => (
       <InboxTab
         inbox={inbox}
-        includeDecided={false}
+        includeDecided={true}
         loading={false}
         busyKey={null}
         notes={{ 'prop-1': 'Looks good', 'missing-test': 'Covered elsewhere' }}
@@ -138,59 +176,37 @@ describe('InboxTab', () => {
 })
 
 describe('SetupTab', () => {
-  test('runs init, upgrade plan/apply, bisect, and opens upgrade conflict file', async () => {
+  test('runs init and opens conflict file with zero warnings or errors', async () => {
     const initForm: InitInput = { mode: 'new', folder: '/repo/demo', github: true }
-    const bisectForm: BisectInput = { cmd: 'npm test', setup: 'npm ci', base: 'main', runs: 2 }
-    const upgradePlan: UpgradePlanResult = {
-      ok: true, currentCommit: 'abc1234',
-      items: [{ action: 'update', path: '.agents/scripts/dispatch.py', why: 'New routing fix' }],
-      diff: '--- a/file\n+++ b/file', rawOutput: 'ok', error: null,
-    }
     const lastJob: JobDoneEvent = {
-      jobId: 'job-1', kind: 'upgrade_apply', ok: true, code: 0,
-      output: 'Applied with conflicts', conflicts: ['AGENTS.md.upgrade-new'], resultJson: null,
+      jobId: 'job-1', kind: 'init', ok: true, code: 0,
+      output: 'Initialized with conflicts', conflicts: ['AGENTS.md.upgrade-new'], resultJson: null,
     }
 
     let initRuns = 0
-    const planDiffs: boolean[] = []
-    let applyRuns = 0
-    let bisectRuns = 0
     const openedFiles: string[] = []
 
     const panel = await mount(() => (
       <SetupTab
-        workspacePath="/repo/demo"
-        hasAidlc
+        workspacePath="/repo"
+        hasAidlc={true}
         initForm={initForm}
-        upgradePlan={upgradePlan}
-        bisectForm={bisectForm}
         jobRunning={false}
-        jobOutput="Applied with conflicts"
+        jobOutput="Initialized with conflicts"
         lastJob={lastJob}
         onInitFormChange={() => {}}
         onRunInit={() => { initRuns += 1 }}
-        onRunUpgradePlan={(diff) => { planDiffs.push(diff) }}
-        onRunUpgradeApply={() => { applyRuns += 1 }}
-        onBisectFormChange={() => {}}
-        onRunBisect={() => { bisectRuns += 1 }}
         onOpenFile={(filePath) => { openedFiles.push(filePath) }}
       />
     ))
 
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.errors, [])
-    assert.ok(panel.find({ type: 'Table', label: 'Upgrade Plan' }))
 
     await panel.press({ type: 'Button', text: 'Run Init' })
-    await panel.press({ type: 'Button', text: 'Check Plan' })
-    await panel.press({ type: 'Button', text: 'Apply Upgrade' })
-    await panel.press({ type: 'Button', text: 'Run Bisect' })
     await panel.press({ type: 'Button', text: 'AGENTS.md.upgrade-new' })
 
     assert.equal(initRuns, 1)
-    assert.deepEqual(planDiffs, [false])
-    assert.equal(applyRuns, 1)
-    assert.equal(bisectRuns, 1)
     assert.deepEqual(openedFiles, ['AGENTS.md.upgrade-new'])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.errors, [])

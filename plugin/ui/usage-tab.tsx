@@ -82,46 +82,45 @@ function toLedgerTableRow(row: ModelLedgerRow): TableRow {
 
 function AccountQuotaCard({ account }: { account: ProviderAccountUsage }) {
   return (
-    <Stack gap="xs">
-      <Row gap="sm" align="center" justify="between" wrap>
-        <Row gap="xs" align="center" wrap>
-          <Heading level={3}>{account.provider} ({account.agent})</Heading>
+    <Card title={`${account.provider} (${account.agent})`}>
+      <Stack gap="sm">
+        <Row gap="xs" align="center" justify="between" wrap>
+          {account.error ? (
+            <Badge tone="danger">{account.error}</Badge>
+          ) : account.signedIn ? (
+            <Badge tone="success">Signed in</Badge>
+          ) : (
+            <Badge tone="warning">Signed out</Badge>
+          )}
           {account.installed === false ? <Badge tone="neutral">CLI not installed</Badge> : null}
         </Row>
-        {account.error ? (
-          <Badge tone="danger">{account.error}</Badge>
-        ) : account.signedIn ? (
-          <Badge tone="success">Signed in</Badge>
+        {account.windows.length === 0 ? (
+          <Text muted size="sm">No quota windows reported.</Text>
         ) : (
-          <Badge tone="warning">Signed out</Badge>
+          <Stack gap="sm">
+            {account.windows.map((win) => {
+              const resetAt = parseTimestamp(win.resetsAt)
+              return (
+                <Stack key={`${account.provider}:${account.agent}:${win.label}`} gap="xs">
+                  <Row gap="sm" align="center" justify="between" wrap>
+                    <Text size="sm" tone={win.nearLimit ? 'danger' : 'neutral'}>
+                      {win.label}: {win.percent}%
+                    </Text>
+                    {resetAt !== null ? (
+                      <Row gap="xs" align="center">
+                        <Text muted size="sm">Resets</Text>
+                        <RelativeTime at={resetAt} muted />
+                      </Row>
+                    ) : null}
+                  </Row>
+                  <Progress label={`${account.provider} ${win.label}`} value={win.percent} />
+                </Stack>
+              )
+            })}
+          </Stack>
         )}
-      </Row>
-      {account.windows.length === 0 ? (
-        <Text muted size="sm">No quota windows reported.</Text>
-      ) : (
-        <Stack gap="xs">
-          {account.windows.map((win) => {
-            const resetAt = parseTimestamp(win.resetsAt)
-            return (
-              <Stack key={`${account.provider}:${account.agent}:${win.label}`} gap="xs">
-                <Row gap="sm" align="center" justify="between" wrap>
-                  <Text size="sm" tone={win.nearLimit ? 'danger' : 'neutral'}>
-                    {win.label}: {win.percent}%
-                  </Text>
-                  {resetAt !== null ? (
-                    <Row gap="xs" align="center">
-                      <Text muted size="sm">Resets</Text>
-                      <RelativeTime at={resetAt} muted />
-                    </Row>
-                  ) : null}
-                </Row>
-                <Progress label={`${account.provider} ${win.label}`} value={win.percent} />
-              </Stack>
-            )
-          })}
-        </Stack>
-      )}
-    </Stack>
+      </Stack>
+    </Card>
   )
 }
 
@@ -215,44 +214,44 @@ export function UsageTab({
         </Card>
       ) : null}
 
-      <Card title="Subscription Quota">
-        {visibleAccounts.length === 0 ? (
+      {visibleAccounts.length === 0 ? (
+        <Card title="Subscription Quota">
           <EmptyState
             title="No subscription quota data"
             description={hiddenCount > 0 ? `${hiddenCount} uninstalled provider(s) hidden.` : 'No provider account usage was reported.'}
           />
-        ) : (
-          <Stack gap="md">
-            {hiddenCount > 0 ? (
-              <Text muted size="sm">{hiddenCount} uninstalled provider(s) hidden. Enable "Show uninstalled" to view all.</Text>
-            ) : null}
-            {(() => {
-              const withQuota = visibleAccounts.filter((a) => a.windows.length > 0)
-              const withoutQuota = visibleAccounts.filter((a) => a.windows.length === 0)
-              return (
-                <Stack gap="md">
-                  {withQuota.length > 0 ? (
-                    <Stack gap="md">
-                      <Text size="sm" weight="semibold">Active Quota ({withQuota.length})</Text>
-                      {withQuota.map((account) => (
-                        <AccountQuotaCard key={`${account.provider}:${account.agent}`} account={account} />
-                      ))}
-                    </Stack>
-                  ) : null}
-                  {withoutQuota.length > 0 ? (
-                    <Stack gap="md">
-                      <Text size="sm" weight="semibold" muted>No Quota Reported ({withoutQuota.length})</Text>
-                      {withoutQuota.map((account) => (
-                        <AccountQuotaCard key={`${account.provider}:${account.agent}`} account={account} />
-                      ))}
-                    </Stack>
-                  ) : null}
-                </Stack>
-              )
-            })()}
-          </Stack>
-        )}
-      </Card>
+        </Card>
+      ) : (
+        <Stack gap="md">
+          {hiddenCount > 0 ? (
+            <Text muted size="sm">{hiddenCount} uninstalled provider(s) hidden. Enable "Show uninstalled" to view all.</Text>
+          ) : null}
+          {(() => {
+            const withQuota = visibleAccounts.filter((a) => a.windows.length > 0)
+            const withoutQuota = visibleAccounts.filter((a) => a.windows.length === 0)
+            return (
+              <Stack gap="md">
+                {withQuota.length > 0 ? (
+                  <Stack gap="sm">
+                    <Heading level={2}>Active Quota ({withQuota.length})</Heading>
+                    {withQuota.map((account) => (
+                      <AccountQuotaCard key={`${account.provider}:${account.agent}`} account={account} />
+                    ))}
+                  </Stack>
+                ) : null}
+                {withoutQuota.length > 0 ? (
+                  <Stack gap="sm">
+                    <Heading level={2}>No Quota Reported ({withoutQuota.length})</Heading>
+                    {withoutQuota.map((account) => (
+                      <AccountQuotaCard key={`${account.provider}:${account.agent}`} account={account} />
+                    ))}
+                  </Stack>
+                ) : null}
+              </Stack>
+            )
+          })()}
+        </Stack>
+      )}
 
       <Card title="Dispatch Cooldowns">
         <Stack gap="sm">
