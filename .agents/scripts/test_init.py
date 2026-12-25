@@ -249,6 +249,29 @@ class InitTest(unittest.TestCase):
         self.assertFalse((self.proj / "tsconfig.json").exists())
         self.assertFalse((self.proj / "plugin").exists())
 
+    def test_syncs_latest_models_on_init(self):
+        def add_newer_models(data):
+            for entry in data["result"]:
+                if entry["agent"] == "claude":
+                    entry["models"].append({
+                        "id": "claude-opus-5-7",
+                        "efforts": [{"value": "low"}, {"value": "medium"}, {"value": "high"}],
+                    })
+                if entry["agent"] == "antigravity":
+                    entry["models"].append({
+                        "id": "gemini-4-hydrogen",
+                        "efforts": [{"value": "low"}, {"value": "medium"}, {"value": "high"}],
+                    })
+        self.edit_fixture("orca_agent_models.json", add_newer_models)
+        res = self.init(str(self.proj))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        cfg = json.loads((self.proj / ".orca/config.json").read_text())["orchestration"]["agents"]
+        routing = json.loads((self.proj / ".agents/routing.json").read_text())
+        self.assertEqual(cfg["opus"]["model"], "claude-opus-5-7")
+        self.assertIn("hydrogen", cfg)
+        self.assertEqual(cfg["hydrogen"]["model"], "gemini-4-hydrogen")
+        self.assertTrue(any(c["agent"] == "hydrogen" for c in routing["catalog"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

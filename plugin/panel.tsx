@@ -48,20 +48,25 @@ function errorMessage(error: unknown): string { return error instanceof Error ? 
 function run(action: () => Promise<void>): void { void action().catch((error: unknown) => set(bannerMessage, errorMessage(error))) }
 async function loadBoard(): Promise<void> {
   set(boardLoading, true)
-  try { set(board, await plugin.request('board.load', undefined)) } finally { set(boardLoading, false) }
+  try {
+    const [nextBoard, nextUsage, nextLedger] = await Promise.all([
+      plugin.request('board.load', undefined),
+      plugin.request('usage.load', undefined),
+      plugin.request('ledger.load', read(ledgerFilter)),
+    ])
+    set(board, nextBoard)
+    set(usage, nextUsage)
+    set(ledger, nextLedger)
+  } finally { set(boardLoading, false) }
 }
 async function loadLedgerOnly(): Promise<void> {
-  set(usageLoading, true)
-  try { set(ledger, await plugin.request('ledger.load', read(ledgerFilter))) } finally { set(usageLoading, false) }
+  set(boardLoading, true)
+  try { set(ledger, await plugin.request('ledger.load', read(ledgerFilter))) } finally { set(boardLoading, false) }
 }
 async function loadUsage(): Promise<void> {
   set(usageLoading, true)
   try {
-    const [nextUsage, nextLedger] = await Promise.all([
-      plugin.request('usage.load', undefined),
-      plugin.request('ledger.load', read(ledgerFilter)),
-    ])
-    set(usage, nextUsage); set(ledger, nextLedger)
+    set(usage, await plugin.request('usage.load', undefined))
   } finally { set(usageLoading, false) }
 }
 function seedNumericDrafts(data: RoutingData | null): Record<string, string> {
@@ -164,8 +169,8 @@ export default function Panel() {
     <Row gap="sm" align="center" wrap><Heading level={1}>{ws?.name ?? 'Orca AI-DLC'}</Heading>{ws?.branch && ws.branch !== ws.name ? <Badge>{ws.branch}</Badge> : null}<Badge tone={ws?.isLocal === false ? 'warning' : ws?.hasAidlc ? 'success' : 'neutral'}>{ws?.isLocal === false ? 'Remote' : ws?.hasAidlc ? 'AI-DLC' : 'Not initialized'}</Badge></Row>
     {ws?.notice || banner ? <Card title="Notice"><Stack gap="sm">{ws?.notice ? <Text>{ws.notice}</Text> : null}{banner ? <Row gap="sm" align="center" justify="between"><Text>{banner}</Text><Button size="xs" onPress={() => set(bannerMessage, null)}>Dismiss</Button></Row> : null}</Stack></Card> : null}
     <Tabs label="Orca AI-DLC sections" value={read(activeTab)} onChange={changeTab}>
-      <Tab value="board" label="Board"><BoardTab board={read(board)} loading={read(boardLoading)} onRefresh={() => run(loadBoard)} onOpenFile={openFile} /></Tab>
-      <Tab value="usage" label="Usage & Models"><UsageTab usage={read(usage)} ledger={read(ledger)} filter={read(ledgerFilter)} sinceDraft={read(ledgerSinceDraft)} showUninstalled={read(showUninstalled)} cooldownMessage={read(cooldownMessage)} loading={read(usageLoading)} clearingProvider={read(clearingProvider)} onRefresh={() => run(loadUsage)} onClearCooldown={clearCooldown} onFilterChange={(next) => { set(ledgerFilter, next); run(loadLedgerOnly) }} onSinceDraftChange={(val) => set(ledgerSinceDraft, val)} onToggleShowUninstalled={(next) => set(showUninstalled, next)} /></Tab>
+      <Tab value="board" label="Board"><BoardTab board={read(board)} cooldowns={read(usage)?.cooldowns ?? []} cooldownMessage={read(cooldownMessage)} clearingProvider={read(clearingProvider)} ledger={read(ledger)} filter={read(ledgerFilter)} sinceDraft={read(ledgerSinceDraft)} loading={read(boardLoading)} onRefresh={() => run(loadBoard)} onOpenFile={openFile} onClearCooldown={clearCooldown} onFilterChange={(next) => { set(ledgerFilter, next); run(loadLedgerOnly) }} onSinceDraftChange={(val) => set(ledgerSinceDraft, val)} /></Tab>
+      <Tab value="usage" label="Usage"><UsageTab usage={read(usage)} showUninstalled={read(showUninstalled)} loading={read(usageLoading)} onRefresh={() => run(loadUsage)} onToggleShowUninstalled={(next) => set(showUninstalled, next)} /></Tab>
       <Tab value="routing" label="Routing"><RoutingTab snapshot={read(routingSnapshot)} draft={read(routingDraft)} configDraft={read(routingConfigDraft)} numericDrafts={read(routingNumDrafts)} addModelForm={read(addModelForm)} removeAgent={read(removeAgent)} loading={read(routingLoading)} saving={read(routingSaving)} saveMessage={read(routingSaveMessage)} onChangeDraft={(next) => set(routingDraft, next)} onChangeConfigDraft={(next) => set(routingConfigDraft, next)} onChangeNumericDraft={(key, value) => update(routingNumDrafts, (curr) => ({ ...curr, [key]: value }))} onChangeAddModelForm={(next) => set(addModelForm, next)} onChangeRemoveAgent={(agent) => set(removeAgent, agent)} onCommitRouting={commitRouting} onSyncNotice={(msg) => set(routingSaveMessage, msg)} onSave={saveRouting} onReload={() => run(loadRouting)} /></Tab>
       <Tab value="inbox" label="Inbox"><InboxTab inbox={read(inbox)} includeDecided={read(includeDecided)} loading={read(inboxLoading)} busyKey={read(inboxBusyKey)} notes={read(inboxNotes)} ruleWhere={read(inboxRuleWhere)} onToggleIncludeDecided={(next) => { set(includeDecided, next); run(loadInbox) }} onNoteChange={(key, value) => update(inboxNotes, (current) => ({ ...current, [key]: value }))} onRuleWhereChange={(key, value) => update(inboxRuleWhere, (current) => ({ ...current, [key]: value }))} onDecideProposal={decideProposal} onDecideRule={decideRule} onOpenFile={openFile} onRefresh={() => run(loadInbox)} /></Tab>
       <Tab value="setup" label="Setup"><SetupTab workspacePath={ws?.path ?? null} hasAidlc={ws?.hasAidlc ?? false} initForm={read(initForm)} jobRunning={read(activeJobId) !== null} jobOutput={read(jobOutput)} lastJob={read(lastJob)} onInitFormChange={(next) => set(initForm, next)} onRunInit={() => startJob(() => plugin.request('ops.init', read(initForm)))} onOpenFile={openFile} /></Tab>

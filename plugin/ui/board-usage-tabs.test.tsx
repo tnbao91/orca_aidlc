@@ -146,21 +146,23 @@ describe('BoardTab', () => {
   })
 })
 
-describe('UsageTab', () => {
-  test('renders quota bars, clears cooldown, and updates role filter', async () => {
+describe('BoardTab dispatch & model ledger', () => {
+  test('renders dispatch cooldowns, clears cooldown, and updates role/since filters', async () => {
     const cleared: string[] = []
     const filters: ModelLedgerFilter[] = []
     const usage = makeUsage()
     const ledger = makeLedger()
 
     const panel = await mount(() => (
-      <UsageTab
-        usage={usage}
+      <BoardTab
+        board={makeBoard()}
+        cooldowns={usage.cooldowns}
         ledger={ledger}
         filter={{}}
         loading={false}
         clearingProvider={null}
         onRefresh={() => {}}
+        onOpenFile={() => {}}
         onClearCooldown={(provider) => { cleared.push(provider) }}
         onFilterChange={(next) => { filters.push(next) }}
       />
@@ -168,8 +170,6 @@ describe('UsageTab', () => {
 
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.errors, [])
-    assert.ok(panel.find({ type: 'Progress', label: 'anthropic 5h window' }))
-    assert.ok(panel.find({ type: 'RelativeTime' }))
     assert.ok(panel.find({ type: 'Table', label: 'Model Ledger' }))
     assert.deepEqual(panel.rowsOf({ type: 'Table', label: 'Model Ledger' }), [
       'anthropic:claude:claude-sonnet-4',
@@ -177,13 +177,34 @@ describe('UsageTab', () => {
 
     await panel.press({ type: 'Button', text: 'Clear Cooldown' })
     await panel.select({ type: 'Select', label: 'Role' }, 'audit')
+    await panel.select({ type: 'Select', label: 'Role' }, 'all')
     await panel.type({ type: 'Input', label: 'Since' }, '2026-06-01', { replace: true })
 
     assert.deepEqual(cleared, ['anthropic'])
     assert.deepEqual(filters[0], { role: 'audit' })
+    assert.deepEqual(filters[1], {})
     assert.deepEqual(filters[filters.length - 1], { since: '2026-06-01' })
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.errors, [])
+    await panel.unmount()
+  })
+})
+
+describe('UsageTab', () => {
+  test('renders quota bars grouped by active quota with zero warnings', async () => {
+    const usage = makeUsage()
+    const panel = await mount(() => (
+      <UsageTab
+        usage={usage}
+        loading={false}
+        onRefresh={() => {}}
+      />
+    ))
+
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.errors, [])
+    assert.ok(panel.find({ type: 'Progress', label: 'anthropic 5h window' }))
+    assert.ok(panel.find({ type: 'RelativeTime' }))
     await panel.unmount()
   })
 })
