@@ -1,6 +1,6 @@
 import {
   Badge, Button, Card, Collapsible, EmptyState, Grid, Input, RelativeTime,
-  Row, Select, Separator, Spinner, Stack, Text, type Tone,
+  Row, Select, Spinner, Stack, Table, Text, type TableColumn, type TableRow, type Tone,
 } from 'orca'
 import type {
   BoardColumn, BoardData, BoardTicket, HealthItem, ModelLedgerFilter, ModelLedgerRow,
@@ -58,13 +58,20 @@ function parseTimestamp(value: string | null): number | null {
   return Number.isFinite(ms) ? ms : null
 }
 
+const LEDGER_COLUMNS: readonly TableColumn[] = [
+  { key: 'model', label: 'Model', width: 'auto', minWidth: 'md' },
+  { key: 'runs', label: 'Runs', align: 'end', width: 'xs' },
+  { key: 'pf', label: 'Impl / Audit', align: 'end', width: 'sm' },
+  { key: 'median', label: 'Time', align: 'end', width: 'xs' },
+]
+
 function formatDuration(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return '-'
   const total = Math.round(seconds)
   if (total < 60) return `${total}s`
   const mins = Math.floor(total / 60)
   const rem = total % 60
-  return rem > 0 ? `${mins}m ${String(rem).padStart(2, '0')}s` : `${mins}m`
+  return rem > 0 ? `${mins}m${String(rem).padStart(2, '0')}s` : `${mins}m`
 }
 
 function extractCleanModelId(row: ModelLedgerRow): string {
@@ -77,38 +84,20 @@ function extractCleanModelId(row: ModelLedgerRow): string {
   return row.model
 }
 
-function LedgerModelRow({ row }: { row: ModelLedgerRow }) {
+function toLedgerTableRow(row: ModelLedgerRow): TableRow {
   const modelId = extractCleanModelId(row)
-  const problemEntries = Object.entries(row.problems).filter(([, count]) => count > 0)
-  const implTotal = row.implPassed + row.implFailed
-  const auditTotal = row.auditPassed + row.auditFailed
-  const implTone: Tone = implTotal === 0 ? 'neutral' : row.implFailed === 0 ? 'success' : 'warning'
-  const auditTone: Tone = auditTotal === 0 ? 'neutral' : row.auditFailed === 0 ? 'success' : 'warning'
-
-  return (
-    <Stack gap="xs">
-      <Row gap="sm" align="center" justify="between" wrap>
-        <Row gap="xs" align="center" wrap>
-          <Text weight="semibold">{row.agent || modelId}</Text>
-          {row.agent && modelId !== row.agent ? <Text muted size="sm">{modelId}</Text> : null}
-        </Row>
-        <Row gap="xs" align="center" wrap>
-          <Badge tone="accent">{row.provider}</Badge>
-          <Badge tone="neutral">{`${row.runs} ${row.runs === 1 ? 'run' : 'runs'}`}</Badge>
-          {row.medianSeconds !== null ? (
-            <Text muted size="sm">{formatDuration(row.medianSeconds)}</Text>
-          ) : null}
-        </Row>
-      </Row>
-      <Row gap="xs" align="center" wrap>
-        <Badge tone={implTone}>{`Impl ${row.implPassed}/${row.implFailed}`}</Badge>
-        <Badge tone={auditTone}>{`Audit ${row.auditPassed}/${row.auditFailed}`}</Badge>
-        {problemEntries.map(([kind, count]) => (
-          <Badge key={kind} tone="danger">{`${kind}: ${count}`}</Badge>
-        ))}
-      </Row>
-    </Stack>
-  )
+  const label = row.agent && modelId !== row.agent ? `${row.agent} · ${modelId}` : (row.agent || modelId)
+  const errCount = Object.values(row.problems).reduce((sum, n) => sum + (n > 0 ? n : 0), 0)
+  const pf = `${row.implPassed}/${row.implFailed} · ${row.auditPassed}/${row.auditFailed}`
+  return {
+    key: `${row.provider}:${row.agent}:${row.model}`,
+    cells: {
+      model: label,
+      runs: row.runs,
+      pf: errCount > 0 ? `${pf} (!${errCount})` : pf,
+      median: formatDuration(row.medianSeconds),
+    },
+  }
 }
 
 function healthTone(kind: HealthItem['kind']): Tone {
@@ -321,14 +310,7 @@ export function BoardTab({
             {ledgerRows.length === 0 ? (
               <EmptyState title="No ledger runs" description="No model runs match the current filter." />
             ) : (
-              <Stack gap="sm">
-                {ledgerRows.map((row, idx) => (
-                  <Stack key={`${row.provider}:${row.agent}:${row.model}`} gap="sm">
-                    {idx > 0 ? <Separator /> : null}
-                    <LedgerModelRow row={row} />
-                  </Stack>
-                ))}
-              </Stack>
+              <Table label="Model Ledger" columns={LEDGER_COLUMNS} rows={ledgerRows.map(toLedgerTableRow)} />
             )}
           </Stack>
         </Card>

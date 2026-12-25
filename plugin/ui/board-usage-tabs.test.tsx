@@ -170,9 +170,10 @@ describe('BoardTab dispatch & model ledger', () => {
 
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.errors, [])
-    assert.ok(panel.find({ type: 'Text', text: 'claude-sonnet-4' }))
-    assert.ok(panel.find({ type: 'Badge', text: 'Impl 3/1' }))
-    assert.ok(panel.find({ type: 'Badge', text: 'Audit 1/0' }))
+    assert.ok(panel.find({ type: 'Table', label: 'Model Ledger' }))
+    assert.deepEqual(panel.rowsOf({ type: 'Table', label: 'Model Ledger' }), [
+      'anthropic:claude:claude-sonnet-4',
+    ])
 
     await panel.press({ type: 'Button', text: 'Clear Cooldown' })
     await panel.select({ type: 'Select', label: 'Role' }, 'audit')
