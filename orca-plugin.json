@@ -1,0 +1,53 @@
+{
+  "manifestVersion": 2,
+  "id": "express-aidlc",
+  "name": "Express AI-DLC",
+  "version": "0.1.0",
+  "description": "Manage Express AI-DLC board, provider usage, routing, inbox, and upgrades inside Orca.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "plugin/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "express-aidlc",
+        "title": "Express AI-DLC",
+        "icon": "layers",
+        "entry": "plugin/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "express-aidlc.openPanel",
+        "title": "Open Express AI-DLC"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "aidlc-status",
+        "text": "AI-DLC",
+        "icon": "layers",
+        "tone": "neutral",
+        "tooltip": "Express AI-DLC status",
+        "command": "express-aidlc.openPanel"
+      }
+    ],
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:send" },
+    { "kind": "terminal:read" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" }
+  ]
+}

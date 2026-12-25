@@ -5,7 +5,7 @@
     {
       "id": "T-01",
       "title": "Plugin manifest, TypeScript config, shared protocol, and safe command runner",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [],
       "prd_version": "v1.1",
       "arch_version": "v1.1",
