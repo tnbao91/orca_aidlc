@@ -29,6 +29,7 @@ export type RoutingTabProps = {
   onChangeNumericDraft?: (key: string, value: string) => void
   onChangeAddModelForm?: (next: AddModelFormState) => void
   onChangeRemoveAgent?: (agent: string) => void
+  onCommitRouting?: (nextRouting: RoutingData, nextConfig: OrcaConfigData, message: string) => void
   onSyncNotice?: (message: string) => void
   onSave: () => void
   onReload: () => void
@@ -242,7 +243,7 @@ export function syncLatestModels(
 export function RoutingTab({
   snapshot, draft, configDraft, numericDrafts, addModelForm, removeAgent,
   loading, saving, saveMessage,
-  onChangeDraft, onChangeConfigDraft, onChangeNumericDraft, onChangeAddModelForm, onChangeRemoveAgent, onSyncNotice,
+  onChangeDraft, onChangeConfigDraft, onChangeNumericDraft, onChangeAddModelForm, onChangeRemoveAgent, onCommitRouting, onSyncNotice,
   onSave, onReload,
 }: RoutingTabProps) {
   const effectiveConfig = configDraft ?? snapshot?.config ?? null
@@ -288,8 +289,9 @@ export function RoutingTab({
   const handleRemoveModel = () => {
     if (!draft || !selectedRemoveAgent) return
     const nextCatalog = draft.catalog.filter((c) => c.agent !== selectedRemoveAgent)
-    onChangeDraft({ ...draft, catalog: nextCatalog })
-    if (effectiveConfig && onChangeConfigDraft) {
+    const nextRouting: RoutingData = { ...draft, catalog: nextCatalog }
+    let nextConfig: OrcaConfigData | null = null
+    if (effectiveConfig) {
       const nextAgents: Record<string, AgentConfigEntry> = {}
       for (const [k, v] of Object.entries(effectiveConfig.agents)) {
         if (k !== selectedRemoveAgent) nextAgents[k] = v
@@ -297,10 +299,16 @@ export function RoutingTab({
       const nextLead = effectiveConfig.defaultLead === selectedRemoveAgent
         ? (nextCatalog[0]?.agent ?? '')
         : effectiveConfig.defaultLead
-      onChangeConfigDraft({ defaultLead: nextLead, agents: nextAgents })
+      nextConfig = { defaultLead: nextLead, agents: nextAgents }
     }
+    onChangeDraft(nextRouting)
+    if (nextConfig && onChangeConfigDraft) onChangeConfigDraft(nextConfig)
     if (onChangeRemoveAgent) onChangeRemoveAgent(nextCatalog[0]?.agent ?? '')
-    if (onSyncNotice) onSyncNotice(`Removed '${selectedRemoveAgent}' from catalog. Click Save Routing to apply.`)
+    if (nextConfig && onCommitRouting) {
+      onCommitRouting(nextRouting, nextConfig, `Removed '${selectedRemoveAgent}' and saved routing.`)
+    } else if (onSyncNotice) {
+      onSyncNotice(`Removed '${selectedRemoveAgent}' from catalog. Click Save Routing to apply.`)
+    }
   }
 
   const handleSyncModels = () => {
@@ -308,11 +316,9 @@ export function RoutingTab({
     const result = syncLatestModels(draft, effectiveConfig, installedList)
     onChangeConfigDraft(result.config)
     onChangeDraft(result.routing)
-    if (onSyncNotice) {
-      onSyncNotice(
-        `Synced latest models (+${result.added} new, ~${result.updated} upgraded, -${result.removed} removed). Click Save Routing to apply.`
-      )
-    }
+    const msg = `Synced latest models (+${result.added} new, ~${result.updated} upgraded, -${result.removed} removed)`
+    if (onCommitRouting) onCommitRouting(result.routing, result.config, `${msg} and saved.`)
+    else if (onSyncNotice) onSyncNotice(`${msg}. Click Save Routing to apply.`)
   }
 
   const handleAddLiveModel = () => {
@@ -344,11 +350,14 @@ export function RoutingTab({
     const nextGroups = !inSub && !inPayg
       ? { subscription: [...draft.provider_groups.subscription, provider], payg: [...draft.provider_groups.payg] }
       : draft.provider_groups
-    onChangeConfigDraft({ ...effectiveConfig, agents: nextAgents })
-    onChangeDraft({ ...draft, providers: nextProviders, provider_groups: nextGroups, catalog: nextCatalog })
+    const nextRouting: RoutingData = { ...draft, providers: nextProviders, provider_groups: nextGroups, catalog: nextCatalog }
+    const nextConfig: OrcaConfigData = { ...effectiveConfig, agents: nextAgents }
+    onChangeConfigDraft(nextConfig)
+    onChangeDraft(nextRouting)
     if (onChangeAddModelForm) {
       onChangeAddModelForm({ orcaAgent: selectedAgentId, modelId: selectedModelId, alias: '', tier: selectedTier })
     }
+    if (onCommitRouting) onCommitRouting(nextRouting, nextConfig, `Added '${alias}' and saved routing.`)
   }
 
   return (
@@ -359,7 +368,7 @@ export function RoutingTab({
           <Button size="sm" variant="outline" icon="refresh" disabled={loading} onPress={onReload}>Reload</Button>
         </Row>
         <Row gap="xs" align="center" wrap>
-          {saveMessage ? <Text size="sm" tone={saveMessage === 'Routing saved' ? 'success' : 'danger'}>{saveMessage}</Text> : null}
+          {saveMessage ? <Text size="sm" tone={saveMessage.includes('saved') || saveMessage === 'Routing saved' ? 'success' : 'danger'}>{saveMessage}</Text> : null}
           {snapshot?.error ? <Text size="sm" tone="danger">{snapshot.error}</Text> : null}
         </Row>
       </Row>

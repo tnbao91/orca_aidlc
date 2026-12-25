@@ -11,7 +11,7 @@ import { InboxTab } from './ui/inbox-tab.tsx'
 import { SetupTab } from './ui/setup-tab.tsx'
 
 type Section = 'board' | 'usage' | 'routing' | 'inbox' | 'setup'
-const activeTab = atom<Section>('board')
+const activeTab = atom<Section>('activeTab', 'board', { persist: 'workspace' })
 const workspace = atom<WorkspaceSnapshot | null>(null)
 const board = atom<BoardData | null>(null)
 const boardLoading = atom(false)
@@ -19,7 +19,7 @@ const usage = atom<UsageSnapshot | null>(null)
 const ledger = atom<ModelLedgerSummary | null>(null)
 const ledgerFilter = atom<ModelLedgerFilter>({})
 const ledgerSinceDraft = atom('')
-const showUninstalled = atom(false)
+const showUninstalled = atom('showUninstalled', false, { persist: 'plugin' })
 const cooldownMessage = atom<string | null>(null)
 const usageLoading = atom(false)
 const clearingProvider = atom<string | null>(null)
@@ -33,7 +33,7 @@ const routingLoading = atom(false)
 const routingSaving = atom(false)
 const routingSaveMessage = atom<string | null>(null)
 const inbox = atom<InboxSnapshot | null>(null)
-const includeDecided = atom(true)
+const includeDecided = atom('includeDecided', true, { persist: 'plugin' })
 const inboxLoading = atom(false)
 const inboxBusyKey = atom<string | null>(null)
 const inboxNotes = atom<Record<string, string>>({})
@@ -136,6 +136,14 @@ function saveRouting(): void { run(async () => {
     if (result.ok) await loadRouting()
   } finally { set(routingSaving, false) }
 }) }
+function commitRouting(nextRouting: RoutingData, nextConfig: OrcaConfigData, successMessage: string): void { run(async () => {
+  set(routingSaving, true)
+  try {
+    const result = await plugin.request('routing.save', { routing: nextRouting, config: nextConfig })
+    set(routingSaveMessage, result.ok ? successMessage : result.error ?? 'Save failed')
+    if (result.ok) await loadRouting()
+  } finally { set(routingSaving, false) }
+}) }
 function decideProposal(input: ProposalDecideInput): void { run(async () => {
   set(inboxBusyKey, input.id)
   try { const result = await plugin.request('inbox.decideProposal', input); if (!result.ok) set(bannerMessage, result.output); await Promise.all([loadInbox(), loadBoard()]) } finally { set(inboxBusyKey, null) }
@@ -158,7 +166,7 @@ export default function Panel() {
     <Tabs label="Orca AI-DLC sections" value={read(activeTab)} onChange={changeTab}>
       <Tab value="board" label="Board"><BoardTab board={read(board)} loading={read(boardLoading)} onRefresh={() => run(loadBoard)} onOpenFile={openFile} /></Tab>
       <Tab value="usage" label="Usage & Models"><UsageTab usage={read(usage)} ledger={read(ledger)} filter={read(ledgerFilter)} sinceDraft={read(ledgerSinceDraft)} showUninstalled={read(showUninstalled)} cooldownMessage={read(cooldownMessage)} loading={read(usageLoading)} clearingProvider={read(clearingProvider)} onRefresh={() => run(loadUsage)} onClearCooldown={clearCooldown} onFilterChange={(next) => { set(ledgerFilter, next); run(loadLedgerOnly) }} onSinceDraftChange={(val) => set(ledgerSinceDraft, val)} onToggleShowUninstalled={(next) => set(showUninstalled, next)} /></Tab>
-      <Tab value="routing" label="Routing"><RoutingTab snapshot={read(routingSnapshot)} draft={read(routingDraft)} configDraft={read(routingConfigDraft)} numericDrafts={read(routingNumDrafts)} addModelForm={read(addModelForm)} removeAgent={read(removeAgent)} loading={read(routingLoading)} saving={read(routingSaving)} saveMessage={read(routingSaveMessage)} onChangeDraft={(next) => set(routingDraft, next)} onChangeConfigDraft={(next) => set(routingConfigDraft, next)} onChangeNumericDraft={(key, value) => update(routingNumDrafts, (curr) => ({ ...curr, [key]: value }))} onChangeAddModelForm={(next) => set(addModelForm, next)} onChangeRemoveAgent={(agent) => set(removeAgent, agent)} onSyncNotice={(msg) => set(routingSaveMessage, msg)} onSave={saveRouting} onReload={() => run(loadRouting)} /></Tab>
+      <Tab value="routing" label="Routing"><RoutingTab snapshot={read(routingSnapshot)} draft={read(routingDraft)} configDraft={read(routingConfigDraft)} numericDrafts={read(routingNumDrafts)} addModelForm={read(addModelForm)} removeAgent={read(removeAgent)} loading={read(routingLoading)} saving={read(routingSaving)} saveMessage={read(routingSaveMessage)} onChangeDraft={(next) => set(routingDraft, next)} onChangeConfigDraft={(next) => set(routingConfigDraft, next)} onChangeNumericDraft={(key, value) => update(routingNumDrafts, (curr) => ({ ...curr, [key]: value }))} onChangeAddModelForm={(next) => set(addModelForm, next)} onChangeRemoveAgent={(agent) => set(removeAgent, agent)} onCommitRouting={commitRouting} onSyncNotice={(msg) => set(routingSaveMessage, msg)} onSave={saveRouting} onReload={() => run(loadRouting)} /></Tab>
       <Tab value="inbox" label="Inbox"><InboxTab inbox={read(inbox)} includeDecided={read(includeDecided)} loading={read(inboxLoading)} busyKey={read(inboxBusyKey)} notes={read(inboxNotes)} ruleWhere={read(inboxRuleWhere)} onToggleIncludeDecided={(next) => { set(includeDecided, next); run(loadInbox) }} onNoteChange={(key, value) => update(inboxNotes, (current) => ({ ...current, [key]: value }))} onRuleWhereChange={(key, value) => update(inboxRuleWhere, (current) => ({ ...current, [key]: value }))} onDecideProposal={decideProposal} onDecideRule={decideRule} onOpenFile={openFile} onRefresh={() => run(loadInbox)} /></Tab>
       <Tab value="setup" label="Setup"><SetupTab workspacePath={ws?.path ?? null} hasAidlc={ws?.hasAidlc ?? false} initForm={read(initForm)} jobRunning={read(activeJobId) !== null} jobOutput={read(jobOutput)} lastJob={read(lastJob)} onInitFormChange={(next) => set(initForm, next)} onRunInit={() => startJob(() => plugin.request('ops.init', read(initForm)))} onOpenFile={openFile} /></Tab>
     </Tabs>
