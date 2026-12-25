@@ -177,19 +177,74 @@ export type LearnedRuleItem = {
 
 export type EvidenceItem = { ticket: string; dir: string; files: string[] }
 
+export type InboxAction = 'apply' | 'defer' | 'reject' | 'discuss' | 'approve-rule' | 'dismiss' | 'approve-visual'
+
+export type InboxDecision = {
+  itemId: string
+  root: string
+  branch: string
+  session: string | null
+  action: InboxAction
+  note: string
+  where?: string
+}
+
+export type InboxStatus = 'approved' | 'deferred' | 'rejected' | 'discussing' | 'applying' | 'verifying' | 'applied' | 'failed'
+export type InboxDelivery = 'queued' | 'uncertain' | 'delivered'
+
+export type InboxRecord = InboxDecision & {
+  ticket: string | null
+  status: InboxStatus
+  delivery: InboxDelivery
+  result: string | null
+  error: string | null
+  commit: string | null
+}
+
+export type InboxCheckpoint = {
+  session: string
+  ticket: string
+  phase: string
+  role: string | null
+  reason: string | null
+  evidence: string[]
+}
+
+export type InboxItem = {
+  itemId: string
+  session: string | null
+  ticket: string | null
+  actions: InboxAction[]
+  evidence: string[]
+}
+
+export type InboxState = {
+  root: string
+  branch: string
+  records: InboxRecord[]
+  checkpoints: InboxCheckpoint[]
+  sessions: string[]
+  itemIds: string[]
+  items?: InboxItem[]
+}
+
+export type InboxResponse = { ok: true; state: InboxState } | { ok: false; error: string }
+
 export type InboxSnapshot = {
   proposals: ProposalItem[]
   rules: LearnedRuleItem[]
   evidence: EvidenceItem[]
   error: string | null
+  interactive?: InboxState
 }
 
-export type ProposalDecideInput = { id: string; decision: 'accepted' | 'rejected'; note: string }
+export type ProposalDecideInput = { id: string; decision: 'accepted' | 'rejected'; note: string; interactive?: InboxDecision }
 export type LearnedRuleDecideInput = {
   kind: string
   decision: 'added' | 'dismissed'
   where: string
   note: string
+  interactive?: InboxDecision
 }
 
 export type InitInput = {

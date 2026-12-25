@@ -16,7 +16,7 @@
     {
       "id": "T-02",
       "title": "Interactive Inbox queue, delivery and types",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [],
       "prd_version": "v1.2",
       "arch_version": "v1.2",
@@ -49,6 +49,23 @@
       "complexity": "MEDIUM",
       "risk": "MEDIUM",
       "visual_review": "REQUIRED"
+    }
+  ],
+  "followups": [
+    {
+      "status": "DEFERRED",
+      "batch": "Inbox Git approvals",
+      "title": "Require Inbox approval before integrating UI, high-risk or decision-gated tickets. Automatically integrate verified low-risk tickets and clean owned branches safely."
+    },
+    {
+      "status": "DEFERRED",
+      "batch": "Inbox Git approvals",
+      "title": "Merge approved batch PR through GitHub after checks and exact commit validation, then fast-forward clean local main and remove only confirmed merged batch branches. Never push directly to main."
+    },
+    {
+      "proposal": "p3af5d7b6",
+      "status": "DEFERRED",
+      "title": "Use atomic writes for the learned-rule decision ledger in learn_rules.py."
     }
   ]
 }
