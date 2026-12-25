@@ -76,6 +76,25 @@ export type UsageSnapshot = {
 
 export type ModelLedgerFilter = { role?: 'implement' | 'audit' | 'review'; since?: string }
 
+export type LedgerUsage = {
+  source: 'ledger' | 'codex'
+  input: number | null; cached: number | null; output: number | null; total: number | null; costUsd: number | null
+}
+
+export type LedgerRun = {
+  run: string; ticket: string; agent: string; orcaAgent: string; model: string; provider: string
+  role: 'review' | 'implement' | 'audit'; effort: string; started: string; ended: string | null
+  firstAttempt: boolean; outcome: string; seconds: number | null; attempt: number; failures: number
+  dispatch: string | null; auditOutcome: string | null; usage: LedgerUsage | null
+}
+
+export type LedgerMetrics = {
+  totalSeconds: number | null; implMedianSeconds: number | null; implP90Seconds: number | null
+  totalTokens: number | null; implMedianTokens: number | null; costUsd: number | null; implCostPerRun: number | null
+  tokenRuns: number; costRuns: number; implTokenRuns: number; implCostRuns: number
+  auditedPassed: number; auditedFailed: number; firstPass: number; firstJudged: number
+}
+
 export type ModelLedgerRow = {
   model: string
   agent: string
@@ -92,12 +111,14 @@ export type ModelLedgerRow = {
   reviewNeedsWork?: number
   medianSeconds: number | null
   problems: Record<string, number>
+  metrics?: LedgerMetrics
 }
 
 export type ModelLedgerSummary = {
   rows: ModelLedgerRow[]
   totalRuns: number
   error: string | null
+  history?: LedgerRun[]
 }
 
 export type AgentConfigEntry = {

@@ -40,7 +40,7 @@
     {
       "id": "T-04",
       "title": "Model Ledger metrics and verified usage",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [
         "T-03"
       ],
