@@ -218,16 +218,20 @@ def registered_worktree(root):
         result = subprocess.run(["orca", "worktree", "list", "--limit", "1000", "--json"],
                                 cwd=root, capture_output=True, text=True, timeout=30)
         require(result.returncode == 0, f"Orca worktree list failed: {result.stderr.strip() or result.stdout.strip()}")
-        reply = json.loads(result.stdout)
-        rows = reply.get("result", {}).get("worktrees")
-        require(reply.get("ok") is True and isinstance(rows, list), "Orca worktree list returned no usable list")
-        matches = [row for row in rows if row.get("path") == str(root)]
+        try:
+            reply = json.loads(result.stdout)
+        except ValueError as err:
+            raise SchedulerError("Orca worktree list returned invalid JSON") from err
+        data = reply.get("result") if isinstance(reply, dict) else None
+        rows = data.get("worktrees") if isinstance(data, dict) else None
+        require(isinstance(rows, list) and reply.get("ok") is True, "Orca worktree list returned no usable list")
+        matches = [row for row in rows if isinstance(row, dict) and row.get("path") == str(root)]
         if len(matches) == 1 and matches[0].get("hostId") == "local" and not matches[0].get("isArchived"):
             return
         if matches:
             break
     raise SchedulerError(f"Orca has no unique active local registration for {root}. "
-                         "Make the Git worktree visible in Orca, then retry.")
+                         "Register the Git worktree in local Orca, then retry.")
 
 
 def route_worker_start(run, root):
@@ -251,17 +255,18 @@ def route_worker_start(run, root):
 
 
 def run_dispatch(root, receipt, argv):
+    from worker_guard import dispatch_hooks
+
     code = 1
+    previous_argv = sys.argv
     try:
         repo_root(root)
         require(Path.cwd() == root, f"Dispatch must run from {root}")
         import dispatch
 
-        if "--role" in argv:
-            registered_worktree(root)
-            dispatch.orca_record.run = route_worker_start(dispatch.orca_record.run, root)
         sys.argv = ["dispatch.py", *argv]
-        dispatch.main()
+        with dispatch_hooks(dispatch, root, argv):
+            dispatch.main()
         code = 0
     except SystemExit as err:
         code = 0 if err.code is None else err.code if isinstance(err.code, int) else 1
@@ -269,6 +274,8 @@ def run_dispatch(root, receipt, argv):
         print(f"Scheduler: {err}", file=sys.stderr)
     except Exception:
         traceback.print_exc()
+    finally:
+        sys.argv = previous_argv
     write_json(receipt, {"code": code})
     return code
 

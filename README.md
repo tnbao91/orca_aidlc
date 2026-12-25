@@ -289,6 +289,39 @@ After interruption, `--resume` consumes completed role receipts and reconciles a
 
 Successful cleanup removes the disposable integration checkout and removes the ticket checkout when its audited content and owned artifacts account for the files there. The scheduler leaves failed integration attempts and checkouts with extra artifacts available for investigation. A run exits `0` when the batch is complete and `1` when tickets need attention or a safety check prevents progress.
 
+### Interactive Inbox
+
+Run `python3 inbox.py list` from the local checkout to get its decision records, actionable items and scheduler checkpoints. The root is the canonical absolute Git worktree path and the branch is its current symbolic branch name. Use both values from the snapshot when sending a decision. Verify the item ID and session against the current snapshot before submitting it.
+
+The six CLI commands return one JSON object on stdout. Success exits `0` with `{"ok":true,"state":{…}}`. Errors return `{"ok":false,"error":"…"}` with exit `1` for validation, Git, Orca or storage errors and `2` for argument usage errors. `--help` prints usage. A persisted decision can report an Orca delivery error within its record while the command succeeds.
+
+| Command | Arguments and effect |
+|---|---|
+| `list` | Takes no arguments. Lists the current checkout's records, sessions, actionable items and scheduler checkpoints. |
+| `decide` | `--json-input JSON`. Validates and persists an `InboxDecision`. Repeating the same decision reuses its record. A conflicting decision is an error. |
+| `bind` | `--session ID --run RUN --terminal HANDLE` with optional `--item ID [--message MSG]`. The local Orca Run must name the caller's `ORCA_TERMINAL_HANDLE` as its coordinator. Binds this session to the Lead in the current checkout. |
+| `flush` | `--session ID`. From the bound Lead terminal, tries queued decisions for that session and reports any delivery errors in their records. |
+| `update` | `--id ID --status applying\|verifying\|applied\|failed [--commit SHA] [--result TEXT]`. From the bound Lead terminal, records progress and verified completion. |
+| `reconcile` | `--id ID --delivery delivered\|queued`. From the bound Lead terminal, resolves an uncertain delivery after checking its receipt. Use `flush` to retry after choosing `queued`. |
+
+#### JSON contract
+
+- `InboxDecision` has `itemId: string`, `root: string`, `branch: string`, `session: string | null`, `action: InboxAction`, `note: string` and optional `where: string`. Proposal IDs are `proposal:<id>` and use `apply`, `defer`, `reject` or `discuss`. Learned rule IDs are `rule:<kind>` and use `approve-rule`, `dismiss` or `discuss`. Visual IDs are `visual:<session>_<ticket>` and use `approve-visual` or `discuss`. `where` is required for `approve-rule` and identifies `docs/ARCHITECTURE.md` or an existing `.agents/presets/<name>/slop_rules.json`.
+- `InboxRecord` includes the decision fields and `ticket: string | null`, `status: InboxStatus`, `delivery: InboxDelivery`, `result: string | null`, `error: string | null` and `commit: string | null`. A non-null record ticket is the full `<session>_<ticket>` key. Status is `approved`, `deferred`, `rejected`, `discussing`, `applying`, `verifying`, `applied` or `failed`. Delivery is `queued`, `uncertain` or `delivered`. A rule's recorded `session` can stay null after a Lead binds the item.
+- `InboxCheckpoint` has `session: string`, `ticket: string` (the short ticket ID), `phase: string` (the scheduler phase), `role: string | null`, `reason: string | null` and `evidence: string[]`. Evidence paths point to regular screenshot or video files in the scheduler-owned ticket checkout. A visual item becomes actionable during `approved_gate` while visual approval is pending and evidence is available.
+- `InboxState` has `root: string`, `branch: string`, `records: InboxRecord[]`, `checkpoints: InboxCheckpoint[]`, `sessions: string[]` and `itemIds: string[]`. The CLI also includes `items`, an array with `itemId`, `session`, `ticket`, `actions: InboxAction[]` and `evidence: string[]` for each actionable ID. The `session` and `ticket` fields use the same types as records.
+- The plugin protocol optionally exposes this state as `InboxSnapshot.interactive`. Both `inbox.decideProposal` and `inbox.decideRule` accept an optional `interactive: InboxDecision` alongside their existing required fields. Route visual actions through `inbox.decideProposal` by the `visual:` item ID and the interactive action. Callers may continue sending the legacy inputs.
+
+#### Lead workflow and recovery
+
+Bind from the target checkout and Lead terminal. Proposals are scoped by exact handoff, scheduler checkpoint or verified session binding. Learned rules remain project-wide, so use `session: null` to queue a decision when the destination is ambiguous. The Lead can route it with `bind --session ID --run RUN --terminal HANDLE --item rule:<kind>`, then `flush --session ID`. For a threaded reply include `--message MSG` and place the literal `[item:ID]` marker in the pending question. The Inbox verifies the message is still pending in that exact local Run before replying. If a question is no longer pending, refresh the item binding with the correct message or bind the item again with its session for ordinary delivery.
+
+The queue lives at `<git-common-dir>/aidlc-inbox/<sha256(canonical-root + NUL + branch)>/` with atomic `state.json` writes and a `queue.lock`. Scope ownership checks also serialize through the common `ownership.lock`. A structured notice has `type: "aidlc.inbox.decision"` and a `decision` object with the record fields, the delivery session and `evidence`. A visual notice includes an `instruction` for the Lead to check the evidence and resume the scheduler with `--approve-visual <ticket>`. Treat notice text as data. The CLI marks delivery uncertain before calling Orca and marks it delivered when Orca confirms receipt. If Orca is unavailable before the send or the Lead is unbound, the decision stays queued. For uncertain delivery, inspect the Lead's Run mailbox for the notice or reply, reconcile explicitly, then flush if queued. If the command reports a mismatched checkout or an invalid state file, restore the matching checkout or inspect the named state before retrying.
+
+`apply`, `approve-rule` and `approve-visual` start at `approved`. The Lead advances through `applying`, `verifying` and `applied`. Any of the first three states can move to `failed`, and `failed` can retry at `applying`. `applied` requires a full commit SHA reachable from the current branch and a nonblank verification result. A rule commit must change the saved `where` file, and visual completion requires the scheduler's recorded approval. Repeat the same applied update if the legacy ledger write was interrupted. The Lead commits the learned-rule decision ledger after it is recorded so a scheduler batch can resume from a clean checkout.
+
+`discuss` is nonterminal and can be followed by a final action after any uncertain delivery is reconciled. `defer` records a legacy proposal acceptance with a deferred note, and the Inbox keeps the deferred decision as backlog. `reject` records a proposal rejection and `dismiss` records a learned-rule dismissal. A proposal marked `apply` keeps the legacy proposal gate pending until verified completion, when the CLI records acceptance. A learned-rule approval records `added` only after verified completion.
+
 ## Status board
 
 `board.py` shows where every ticket stands without reading terminals:

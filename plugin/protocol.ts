@@ -76,6 +76,25 @@ export type UsageSnapshot = {
 
 export type ModelLedgerFilter = { role?: 'implement' | 'audit' | 'review'; since?: string }
 
+export type LedgerUsage = {
+  source: 'ledger' | 'codex'
+  input: number | null; cached: number | null; output: number | null; total: number | null; costUsd: number | null
+}
+
+export type LedgerRun = {
+  run: string; ticket: string; agent: string; orcaAgent: string; model: string; provider: string
+  role: 'review' | 'implement' | 'audit'; effort: string; started: string; ended: string | null
+  firstAttempt: boolean; outcome: string; seconds: number | null; attempt: number; failures: number
+  dispatch: string | null; auditOutcome: string | null; usage: LedgerUsage | null
+}
+
+export type LedgerMetrics = {
+  totalSeconds: number | null; implMedianSeconds: number | null; implP90Seconds: number | null
+  totalTokens: number | null; implMedianTokens: number | null; costUsd: number | null; implCostPerRun: number | null
+  tokenRuns: number; costRuns: number; implTokenRuns: number; implCostRuns: number
+  auditedPassed: number; auditedFailed: number; firstPass: number; firstJudged: number
+}
+
 export type ModelLedgerRow = {
   model: string
   agent: string
@@ -92,12 +111,14 @@ export type ModelLedgerRow = {
   reviewNeedsWork?: number
   medianSeconds: number | null
   problems: Record<string, number>
+  metrics?: LedgerMetrics
 }
 
 export type ModelLedgerSummary = {
   rows: ModelLedgerRow[]
   totalRuns: number
   error: string | null
+  history?: LedgerRun[]
 }
 
 export type AgentConfigEntry = {
@@ -177,19 +198,74 @@ export type LearnedRuleItem = {
 
 export type EvidenceItem = { ticket: string; dir: string; files: string[] }
 
+export type InboxAction = 'apply' | 'defer' | 'reject' | 'discuss' | 'approve-rule' | 'dismiss' | 'approve-visual'
+
+export type InboxDecision = {
+  itemId: string
+  root: string
+  branch: string
+  session: string | null
+  action: InboxAction
+  note: string
+  where?: string
+}
+
+export type InboxStatus = 'approved' | 'deferred' | 'rejected' | 'discussing' | 'applying' | 'verifying' | 'applied' | 'failed'
+export type InboxDelivery = 'queued' | 'uncertain' | 'delivered'
+
+export type InboxRecord = InboxDecision & {
+  ticket: string | null
+  status: InboxStatus
+  delivery: InboxDelivery
+  result: string | null
+  error: string | null
+  commit: string | null
+}
+
+export type InboxCheckpoint = {
+  session: string
+  ticket: string
+  phase: string
+  role: string | null
+  reason: string | null
+  evidence: string[]
+}
+
+export type InboxItem = {
+  itemId: string
+  session: string | null
+  ticket: string | null
+  actions: InboxAction[]
+  evidence: string[]
+}
+
+export type InboxState = {
+  root: string
+  branch: string
+  records: InboxRecord[]
+  checkpoints: InboxCheckpoint[]
+  sessions: string[]
+  itemIds: string[]
+  items?: InboxItem[]
+}
+
+export type InboxResponse = { ok: true; state: InboxState } | { ok: false; error: string }
+
 export type InboxSnapshot = {
   proposals: ProposalItem[]
   rules: LearnedRuleItem[]
   evidence: EvidenceItem[]
   error: string | null
+  interactive?: InboxState
 }
 
-export type ProposalDecideInput = { id: string; decision: 'accepted' | 'rejected'; note: string }
+export type ProposalDecideInput = { id: string; decision: 'accepted' | 'rejected'; note: string; interactive?: InboxDecision }
 export type LearnedRuleDecideInput = {
   kind: string
   decision: 'added' | 'dismissed'
   where: string
   note: string
+  interactive?: InboxDecision
 }
 
 export type InitInput = {

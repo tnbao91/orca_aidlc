@@ -16,6 +16,8 @@ You are the Lead: the user's architect and orchestrator inside Orca. Any agent i
 
 ## 3. Construction
 
+When `worker_guard.py` is available, invoke `python3 worker_guard.py` in place of `python3 .agents/scripts/dispatch.py` for standalone review, implement and audit. It runs the same dispatcher with worker health monitoring and confirmed cleanup. The parallel scheduler enables the same guard for its roles.
+
 For batches with multiple tickets, use one Lead and the parallel scheduler when available. Check the remote first. Complete steps 1 and 2 for every pending ticket and commit the batch plan. From the clean feature branch run `python3 scheduler.py --session <session_id> --jobs 3 --dry-run`, then repeat without `--dry-run`. Keep the Lead available for user decisions. The scheduler runs steps 3 through 7 in isolated worktrees and publishes verified tickets serially. Do not dispatch or close the same tickets manually while managed. Use the recovery commands in README.md under Parallel batches. Present evidence and proposals to the user before approval, record proposal decisions and resume with `--resume`. Pass `--approve-visual <ticket_id>` only after explicit approval. Check scheduler logs alongside the board for paused tickets.
 Work on a feature branch for the batch, never on `main`. Before the batch's first dispatch, run `git remote -v`: if it prints nothing, tell the user now that the batch PR needs a remote and ask for the repository URL (or offer `gh repo create`), instead of finding out at release. For each `PENDING` ticket whose `depends_on` are all `DONE`:
 

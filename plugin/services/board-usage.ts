@@ -1,14 +1,12 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
+import { loadInteractiveState } from './routing-inbox.ts'
 import { execCommand, resolveGitCommonDir, safeJsonParse, type CommandRunner } from '../lib/exec.ts'
 import type {
   BoardColumn,
   BoardData,
   BoardTicket,
   HealthItem,
-  ModelLedgerFilter,
-  ModelLedgerRow,
-  ModelLedgerSummary,
   ProviderAccountUsage,
   ProviderCooldown,
   UsageSnapshot,
@@ -30,7 +28,6 @@ const AGENT_PROVIDER_MAP: Record<string, string> = {
 }
 const COMMON_WINDOWS = ['session', 'weekly', 'monthly'] as const
 const PROVIDER_RE = /^[a-z0-9_-]{1,32}$/i
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const HEALTH_LINE_RE = /^\s+(ok|warn|fail)\s+(.+)$/i
 const DEFAULT_THRESHOLD_PERCENT = 90
 
@@ -117,9 +114,10 @@ export async function loadBoard(
     return { workspace, generatedAt: new Date().toISOString(), counts: emptyCounts(), tickets: [], health: [], error: guardError ?? 'No active workspace path.' }
   }
   const cwd = workspace.path
-  const [boardRes, healthRes] = await Promise.all([
+  const [boardRes, healthRes, interactive] = await Promise.all([
     runner('python3', ['.agents/scripts/board.py', '--json'], { cwd }),
     runner('python3', ['.agents/scripts/init.py', '--check'], { cwd }),
+    loadInteractiveState(workspace, runner),
   ])
   const health = parseHealthOutput(healthRes.stdout)
   const counts = emptyCounts()
@@ -136,16 +134,71 @@ export async function loadBoard(
   const generatedAt = asNonEmptyString(data.generated) ?? new Date().toISOString()
   const boardError = asNonEmptyString(typeof data.board_error === 'string' ? data.board_error.trim() : '')
   const rawColumns = isRecord(data.columns) ? data.columns : {}
+  const rowsById = new Map<string, { ticket: BoardTicket; session: string | null }[]>()
   for (const [sourceKey, targetColumn] of BOARD_COLUMN_MAP) {
     const rawList = rawColumns[sourceKey]
     if (!Array.isArray(rawList)) continue
     for (const rawItem of rawList) {
       if (!isRecord(rawItem)) continue
-      tickets.push(mapBoardTicket(rawItem, targetColumn, cwd))
-      counts[targetColumn] += 1
+      const ticket = mapBoardTicket(rawItem, targetColumn, cwd)
+      if (!interactive.state) {
+        tickets.push(ticket)
+        continue
+      }
+      const rows = rowsById.get(ticket.id) ?? []
+      rows.push({ ticket, session: asNonEmptyString(rawItem.session) })
+      rowsById.set(ticket.id, rows)
     }
   }
-  return { workspace, generatedAt, counts, tickets, health, error: boardError }
+  if (interactive.state) {
+    for (const rows of rowsById.values()) {
+      const { ticket } = rows.find((row) => row.ticket.status) ?? rows[0]
+      const boardDone = ticket.status.toUpperCase() === 'DONE' || ticket.column === 'done'
+      const matches = interactive.state.checkpoints.filter((c) => c.ticket === ticket.id && !(boardDone && c.phase === 'done'))
+      if (matches.length === 0) {
+        tickets.push(...rows.map((row) => row.ticket))
+        continue
+      }
+      const checkpoint = matches[0]
+      if (matches.length > 1 || rows.some((row) => row.session !== null && row.session !== checkpoint.session)) {
+        tickets.push({
+          ...ticket,
+          column: 'waiting_lead',
+          status: 'conflicting sessions',
+          blockedReason: 'Conflicting scheduler sessions. Inspect the checkpoints.',
+          role: null,
+          agent: null,
+          provider: null,
+          failures: 0,
+          proposalsCount: 0,
+          handoffPath: null,
+          reviewPath: null,
+          evidenceDir: null,
+          updatedAt: null,
+        })
+        continue
+      }
+      if (checkpoint.phase === 'done') {
+        ticket.column = 'done'
+      } else if (checkpoint.phase === 'approved_gate') {
+        ticket.column = 'needs_you'
+      } else if (['stopped', 'tamper', 'integration_failed', 'cleanup_failed'].includes(checkpoint.phase)) {
+        const key = `${checkpoint.session}_${checkpoint.ticket}`
+        const hasVisual = interactive.state.itemIds.includes(`visual:${key}`)
+        const hasProposal = interactive.state.items?.some((item) => item.itemId.startsWith('proposal:') && item.ticket === key)
+        const blocked = ticket.status.toUpperCase() === 'BLOCKED' || /\bblocked\b/i.test(checkpoint.reason ?? '')
+        ticket.column = blocked || hasVisual || hasProposal ? 'needs_you' : 'waiting_lead'
+      } else {
+        ticket.column = 'running'
+      }
+      ticket.status = checkpoint.phase
+      ticket.role = checkpoint.role ?? ticket.role
+      ticket.blockedReason = ticket.column === 'needs_you' || ticket.column === 'waiting_lead' ? checkpoint.reason ?? ticket.blockedReason : null
+      tickets.push(ticket)
+    }
+  }
+  for (const ticket of tickets) counts[ticket.column] += 1
+  return { workspace, generatedAt, counts, tickets, health, error: [boardError, interactive.error].filter(Boolean).join('; ') || null }
 }
 
 function buildUsageWindow(label: string, raw: unknown, thresholdPercent: number, nowMs: number): UsageWindow | null {
@@ -341,58 +394,4 @@ export async function clearProviderCooldown(
   return { ok: res.ok, output: text || (res.ok ? `Cleared cooldown for ${provider}.` : `Failed to clear cooldown for ${provider}.`) }
 }
 
-export async function loadModelLedger(
-  workspace: WorkspaceSnapshot,
-  filter?: ModelLedgerFilter,
-  runner: CommandRunner = execCommand
-): Promise<ModelLedgerSummary> {
-  const guardError = workspaceGuardError(workspace)
-  if (guardError || !workspace.path) return { rows: [], totalRuns: 0, error: guardError ?? 'No active workspace path.' }
-  if (filter?.since !== undefined && filter.since !== '' && !DATE_RE.test(filter.since)) {
-    return { rows: [], totalRuns: 0, error: 'Invalid date filter (expected YYYY-MM-DD)' }
-  }
-  const args = ['.agents/scripts/model_ledger.py', '--json']
-  if (filter?.role) args.push('--role', filter.role)
-  if (filter?.since) args.push('--since', filter.since)
-  const res = await runner('python3', args, { cwd: workspace.path })
-  if (!res.ok) return { rows: [], totalRuns: 0, error: (res.stderr || res.stdout || 'Failed to run model_ledger.py').trim() }
-  const parsed = safeJsonParse<unknown>(res.stdout)
-  if (!parsed.ok || !Array.isArray(parsed.value)) {
-    return { rows: [], totalRuns: 0, error: parsed.ok ? 'Invalid model_ledger.py JSON output.' : `Invalid model_ledger.py JSON: ${parsed.error}` }
-  }
-  const rows: ModelLedgerRow[] = []
-  let totalRuns = 0
-  for (const rawRow of parsed.value) {
-    if (!isRecord(rawRow)) continue
-    const impl = isRecord(rawRow.implement) ? rawRow.implement : {}
-    const audit = isRecord(rawRow.audit) ? rawRow.audit : {}
-    const review = isRecord(rawRow.review) ? rawRow.review : {}
-    const problems: Record<string, number> = {}
-    if (isRecord(rawRow.problems)) {
-      for (const [key, val] of Object.entries(rawRow.problems)) {
-        const count = asFiniteNumber(val)
-        if (count !== null) problems[key] = count
-      }
-    }
-    const runs = asFiniteNumber(rawRow.runs) ?? 0
-    totalRuns += runs
-    rows.push({
-      model: String(rawRow.model ?? ''),
-      agent: String(rawRow.agent ?? ''),
-      provider: String(rawRow.provider ?? ''),
-      runs,
-      implRuns: asFiniteNumber(impl.runs) ?? ((asFiniteNumber(impl.passed) ?? 0) + (asFiniteNumber(impl.failed) ?? 0)),
-      implPassed: asFiniteNumber(impl.passed) ?? 0,
-      implFailed: asFiniteNumber(impl.failed) ?? 0,
-      auditRuns: asFiniteNumber(audit.runs) ?? ((asFiniteNumber(audit.passed) ?? 0) + (asFiniteNumber(audit.failed) ?? 0)),
-      auditPassed: asFiniteNumber(audit.passed) ?? 0,
-      auditFailed: asFiniteNumber(audit.failed) ?? 0,
-      reviewRuns: asFiniteNumber(review.runs) ?? ((asFiniteNumber(review.ok) ?? 0) + (asFiniteNumber(review.needs_work) ?? 0)),
-      reviewOk: asFiniteNumber(review.ok) ?? 0,
-      reviewNeedsWork: asFiniteNumber(review.needs_work) ?? 0,
-      medianSeconds: asFiniteNumber(rawRow.median_s),
-      problems,
-    })
-  }
-  return { rows, totalRuns, error: null }
-}
+export { loadModelLedger, summarizeLedger, type ModelLedgerOptions } from './ledger.ts'

@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { execCommand, safeJsonParse, type CommandRunner } from '../lib/exec.ts'
 import type {
   EvidenceItem,
   InboxSnapshot,
+  InboxState,
+  InboxDecision,
   InstalledAgentInfo,
   InstalledModelInfo,
   LearnedRuleDecideInput,
@@ -34,6 +36,93 @@ function workspaceGuardError(workspace: WorkspaceSnapshot): string | null {
   if (!workspace.isLocal) return 'Orca AI-DLC scripts require a local workspace.'
   if (!workspace.hasAidlc) return 'Active workspace does not have Orca AI-DLC initialized.'
   return null
+}
+
+const actions: Record<string, readonly string[]> = {
+  proposal: ['apply', 'defer', 'reject', 'discuss'],
+  rule: ['approve-rule', 'dismiss', 'discuss'],
+  visual: ['approve-visual', 'discuss'],
+}
+const statuses = ['approved', 'deferred', 'rejected', 'discussing', 'applying', 'verifying', 'applied', 'failed']
+const phases = ['review', 'implement', 'audit', 'create', 'running', 'approved_gate', 'stopped', 'tamper', 'integrating', 'integration_failed', 'publish', 'cleanup', 'cleanup_failed', 'done']
+const nullableString = (v: unknown): boolean => v === null || typeof v === 'string'
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string')
+const validSession = (v: unknown): boolean => typeof v === 'string' && /^s_[A-Za-z0-9]{6}$/.test(v)
+const decisionKeys = ['itemId', 'root', 'branch', 'session', 'action', 'note']
+function validItemId(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length > 512 || /[\x00-\x1f\x7f]/.test(v)) return false
+  if (v.startsWith('visual:')) return /^visual:s_[A-Za-z0-9]{6}_T-[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(v)
+  return v !== 'proposal:all' && /^(proposal|rule):[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v)
+}
+function validDecisionFields(v: UnknownRecord, root: string, branch: string): boolean {
+  if (!validItemId(v.itemId) || v.root !== root || v.branch !== branch ||
+      (v.session !== null && !validSession(v.session)) || typeof v.note !== 'string' || v.note.includes('\0') ||
+      typeof v.action !== 'string') return false
+  const kind = v.itemId.split(':')[0]
+  if (!actions[kind].includes(v.action)) return false
+  return v.action === 'approve-rule'
+    ? typeof v.where === 'string' && /^(docs\/ARCHITECTURE\.md|\.agents\/presets\/[A-Za-z0-9_-]+\/slop_rules\.json)$/.test(v.where)
+    : !('where' in v)
+}
+function validDecision(v: unknown, root: string, branch: string): v is InboxDecision {
+  return isRecord(v) && validDecisionFields(v, root, branch) &&
+    Object.keys(v).every((key) => decisionKeys.includes(key) || (v.action === 'approve-rule' && key === 'where'))
+}
+function validState(v: unknown, root: string, branch: string): v is InboxState {
+  if (!isRecord(v) || v.root !== root || v.branch !== branch || !strings(v.sessions) || !v.sessions.every(validSession) || !strings(v.itemIds) ||
+      !v.itemIds.every(validItemId) || new Set(v.itemIds).size !== v.itemIds.length ||
+      !Array.isArray(v.records) || !Array.isArray(v.checkpoints) || !Array.isArray(v.items)) return false
+  if (!v.records.every((r: unknown) => isRecord(r) && nullableString(r.ticket) &&
+    typeof r.status === 'string' && statuses.includes(r.status) &&
+    typeof r.delivery === 'string' && ['queued', 'uncertain', 'delivered'].includes(r.delivery) &&
+    nullableString(r.result) && nullableString(r.error) && nullableString(r.commit) && validDecisionFields(r, root, branch))) return false
+  if (!v.checkpoints.every((c: unknown) => isRecord(c) && validSession(c.session) &&
+    typeof c.ticket === 'string' && !!c.ticket && typeof c.phase === 'string' && phases.includes(c.phase) &&
+    (c.role === null || (typeof c.role === 'string' && ['review', 'implement', 'audit'].includes(c.role))) &&
+    nullableString(c.reason) && strings(c.evidence))) return false
+  if (!v.items.every((i: unknown) => isRecord(i) && validItemId(i.itemId) && (i.session === null || validSession(i.session)) &&
+    nullableString(i.ticket) && strings(i.actions) && i.actions.every((a) => actions[String(i.itemId).split(':')[0]].includes(a)) && strings(i.evidence))) return false
+  const ids = v.items.map((i: UnknownRecord) => i.itemId)
+  return ids.length === v.itemIds.length && new Set(ids).size === ids.length && ids.every((id: unknown) => (v.itemIds as string[]).includes(String(id)))
+}
+
+export async function loadInteractiveState(workspace: WorkspaceSnapshot, runner: CommandRunner = execCommand): Promise<{ state: InboxState | null; error: string | null }> {
+  const guard = workspaceGuardError(workspace)
+  if (guard || !workspace.path) return { state: null, error: guard ?? 'No active workspace path.' }
+  if (!existsSync(path.join(workspace.path, 'inbox.py'))) return { state: null, error: null }
+  try {
+    const root = realpathSync(workspace.path)
+    if (!workspace.branch) return { state: null, error: 'Workspace branch unavailable. Refresh and retry.' }
+    const res = await runner('python3', ['inbox.py', 'list'], { cwd: workspace.path })
+    const parsed = safeJsonParse<unknown>(res.stdout)
+    if (!res.ok || !parsed.ok || !isRecord(parsed.value) || parsed.value.ok !== true || !validState(parsed.value.state, root, workspace.branch)) {
+      const detail = parsed.ok && isRecord(parsed.value) && typeof parsed.value.error === 'string' ? parsed.value.error : res.stderr || 'Invalid or mismatched Inbox state.'
+      return { state: null, error: `${detail.trim()} Refresh and retry.` }
+    }
+    return { state: parsed.value.state, error: null }
+  } catch (err) {
+    return { state: null, error: `${err instanceof Error ? err.message : String(err)} Refresh and retry.` }
+  }
+}
+
+async function interactiveDecision(workspace: WorkspaceSnapshot, decision: InboxDecision | undefined, expected: string, runner: CommandRunner): Promise<{ ok: boolean; output: string }> {
+  const loaded = await loadInteractiveState(workspace, runner)
+  if (loaded.error || !loaded.state) return { ok: false, output: loaded.error ?? 'Interactive Inbox unavailable. Refresh and retry.' }
+  const state = loaded.state
+  if (!validDecision(decision, state.root, state.branch) || decision.itemId !== expected) return { ok: false, output: 'Invalid interactive decision. Refresh and retry.' }
+  const item = state.items?.find((entry) => entry.itemId === expected)
+  const permitsNullSession = expected.startsWith('rule:') && decision.session === null
+  if (!item || (!permitsNullSession && item.session !== decision.session) || !item.actions.includes(decision.action)) {
+    return { ok: false, output: 'Inbox item is stale. Refresh and retry.' }
+  }
+  const res = await runner('python3', ['inbox.py', 'decide', '--json-input', JSON.stringify(decision)], { cwd: workspace.path! })
+  const parsed = safeJsonParse<unknown>(res.stdout)
+  if (!res.ok || !parsed.ok || !isRecord(parsed.value) || parsed.value.ok !== true || !validState(parsed.value.state, state.root, state.branch)) {
+    const detail = parsed.ok && isRecord(parsed.value) && typeof parsed.value.error === 'string' ? parsed.value.error : res.stderr || 'Invalid Inbox response.'
+    return { ok: false, output: `${detail.trim()} Refresh and retry.` }
+  }
+  const record = parsed.value.state.records.find((r) => r.itemId === expected)
+  return { ok: true, output: record ? `Decision ${record.status}; delivery ${record.delivery}.${record.error ? ` ${record.error}` : ''}` : 'Decision submitted.' }
 }
 
 function parseModelEfforts(raw: unknown): string[] {
@@ -223,7 +312,11 @@ export async function loadInbox(
   if (guardError || !workspace.path) {
     return { proposals: [], rules: [], evidence: [], error: guardError ?? 'No active workspace path.' }
   }
-  const suffix = includeDecided ? ['--all'] : []
+  const interactive = await loadInteractiveState(workspace, runner)
+  if (interactive.error) {
+    return { proposals: [], rules: [], evidence: scanEvidenceDirs(workspace.path), error: interactive.error }
+  }
+  const suffix = includeDecided || interactive.state ? ['--all'] : []
   const [propRes, ruleRes] = await Promise.all([
     runner('python3', ['.agents/scripts/proposals.py', '--json', ...suffix], { cwd: workspace.path }),
     runner('python3', ['.agents/scripts/learn_rules.py', '--json', ...suffix], { cwd: workspace.path }),
@@ -277,7 +370,11 @@ export async function loadInbox(
     }
   }
 
-  return { proposals, rules, evidence: scanEvidenceDirs(workspace.path), error: errors.length > 0 ? errors.join('; ') : null }
+  const sources = interactive.state ? [...(interactive.state.items ?? []), ...interactive.state.records] : null
+  return { proposals: sources ? proposals.filter((p) => sources.some((source) => source.itemId === `proposal:${p.id}` && source.ticket === p.ticket)) : proposals,
+    rules: sources ? rules.filter((r) => sources.some((source) => source.itemId === `rule:${r.kind}`)) : rules,
+    evidence: scanEvidenceDirs(workspace.path), error: errors.length > 0 ? errors.join('; ') : null,
+    ...(interactive.state ? { interactive: interactive.state } : {}) }
 }
 
 export async function decideProposal(
@@ -287,6 +384,8 @@ export async function decideProposal(
 ): Promise<{ ok: boolean; output: string }> {
   const guardError = workspaceGuardError(workspace)
   if (guardError || !workspace.path) return { ok: false, output: guardError ?? 'No active workspace path.' }
+  if (typeof input?.id !== 'string') return { ok: false, output: 'Invalid proposal id.' }
+  if (existsSync(path.join(workspace.path, 'inbox.py'))) return interactiveDecision(workspace, input.interactive, input.id.startsWith('visual:') ? input.id : `proposal:${input.id}`, runner)
   if (!PROPOSAL_ID_RE.test(input.id)) return { ok: false, output: `Invalid proposal id: ${input.id}` }
   if (input.decision !== 'accepted' && input.decision !== 'rejected') {
     return { ok: false, output: `Invalid proposal decision: ${String(input.decision)}` }
@@ -303,6 +402,8 @@ export async function decideLearnedRule(
 ): Promise<{ ok: boolean; output: string }> {
   const guardError = workspaceGuardError(workspace)
   if (guardError || !workspace.path) return { ok: false, output: guardError ?? 'No active workspace path.' }
+  if (typeof input?.kind !== 'string') return { ok: false, output: 'Invalid learned rule kind.' }
+  if (existsSync(path.join(workspace.path, 'inbox.py'))) return interactiveDecision(workspace, input.interactive, `rule:${input.kind}`, runner)
   if (!input.kind || /\s/.test(input.kind)) return { ok: false, output: `Invalid learned rule kind: ${input.kind}` }
   if (input.decision !== 'added' && input.decision !== 'dismissed') {
     return { ok: false, output: `Invalid learned rule decision: ${String(input.decision)}` }
