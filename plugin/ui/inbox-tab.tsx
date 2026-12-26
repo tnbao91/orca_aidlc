@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Code, EmptyState, Input, Row, Spinner, Stack, Switch, Text, type Tone } from 'orca'
+import { Badge, Box, Button, Callout, Card, Code, EmptyState, Input, Markdown, Row, Skeleton, Stack, Switch, Text, Textarea, type Tone } from 'orca'
 import type {
   InboxAction, InboxDelivery, InboxRecord, InboxSnapshot, InboxStatus,
   LearnedRuleDecideInput, LearnedRuleItem, ProposalDecideInput, ProposalItem,
@@ -103,7 +103,7 @@ function EvidenceRows({ paths, root, onOpenFile }: { paths: string[]; root: stri
 }
 
 function RecordDetails({ record }: { record: InboxRecord }) {
-  return <Stack gap="xs">
+  return <Box padding="xs" radius="sm" background="muted"><Stack gap="xs">
     <Row gap="xs" align="center" wrap>
       <Badge tone={deliveryTone(record.delivery)}>Delivery: {record.delivery}</Badge>
       <Badge tone={statusTone(record.status)}>Progress: {record.status}</Badge>
@@ -115,7 +115,7 @@ function RecordDetails({ record }: { record: InboxRecord }) {
     {record.result ? <Text size="sm">Result: {record.result}</Text> : null}
     {record.commit ? <Text size="sm">Commit: {record.commit}</Text> : null}
     {record.error ? <Text tone="danger" size="sm">{record.error}</Text> : null}
-  </Stack>
+  </Stack></Box>
 }
 
 export function InboxTab({
@@ -134,11 +134,11 @@ export function InboxTab({
       <Switch label="Show decided" checked={includeDecided} onChange={onToggleIncludeDecided} />
       <Button size="sm" variant="outline" icon="refresh" disabled={loading} onPress={onRefresh}>Refresh</Button>
     </Row>
-    {decisionError || inbox?.error ? <Card title="Inbox Error"><Stack gap="xs">
+    {decisionError || inbox?.error ? <Callout tone="danger" title="Inbox Error" icon="error"><Stack gap="xs">
       {decisionError ? <Text tone="danger">{decisionError}</Text> : null}
       {inbox?.error && inbox.error !== decisionError ? <Text tone="danger">{inbox.error}</Text> : null}
       <Button size="xs" variant="outline" icon="refresh" disabled={loading} onPress={onRefresh}>Refresh Inbox</Button>
-    </Stack></Card> : null}
+    </Stack></Callout> : null}
   </Stack>
 
   if (state) {
@@ -179,14 +179,14 @@ export function InboxTab({
               const isLocked = Boolean(lockedKeys[item.itemId])
               const disabled = unavailable || isLocked || isStale
               return (
-                <Stack key={item.itemId} gap="xs">
+                <Box key={item.itemId} padding="sm" radius="md" border={isLocked ? "danger" : isStale ? "warning" : "accent"} background="card"><Stack gap="xs">
                   <Row gap="xs" align="center" justify="between" wrap>
                     <Text weight="semibold">{item.ticket ? `${item.ticket} · ${item.itemId}` : item.itemId}</Text>
                     {isLocked ? <Badge tone="danger">Locked — Refresh required</Badge> : isStale ? <Badge tone="warning">Stale — Refresh required</Badge> : null}
                   </Row>
                   {discussingRecord ? <RecordDetails record={discussingRecord} /> : null}
-                  {proposal ? <Row gap="xs" align="center" wrap><Badge tone="neutral">{proposal.role}</Badge><Text>{proposal.text}</Text></Row> : null}
-                  {rule ? <Stack gap="xs">{rule.examples.map((example, idx) => <Text key={`${item.itemId}:ex:${idx}`} muted size="sm">{example}</Text>)}</Stack> : null}
+                  {proposal ? <Row gap="xs" align="center" wrap><Badge tone="neutral">{proposal.role}</Badge><Markdown content={proposal.text} /></Row> : null}
+                  {rule ? <Box padding="xs" radius="sm" background="muted"><Stack gap="xs">{rule.examples.map((example, idx) => <Text key={`${item.itemId}:ex:${idx}`} muted size="sm">{example}</Text>)}</Stack></Box> : null}
                   {showsRuleWhere ? (
                     <Stack gap="xs">
                       <Input label={`Target file (${item.itemId})`} placeholder="docs/ARCHITECTURE.md" value={where} invalid={!whereValid} disabled={disabled} onChange={(value) => onRuleWhereChange(item.itemId, value)} />
@@ -194,7 +194,7 @@ export function InboxTab({
                     </Stack>
                   ) : null}
                   <EvidenceRows paths={item.evidence} root={state.root} onOpenFile={onOpenFile} />
-                  <Input label={`Note for ${item.itemId}`} placeholder="Decision note" value={note} disabled={disabled} onChange={(value) => onNoteChange(item.itemId, value)} />
+                  <Textarea rows={2} label={`Note for ${item.itemId}`} placeholder="Decision note" value={note} disabled={disabled} onChange={(value) => onNoteChange(item.itemId, value)} />
                   <Row gap="xs" wrap>
                     {validActions.map((action) => {
                       const actionDisabled = disabled || (action === 'approve-rule' && !whereValid)
@@ -217,7 +217,7 @@ export function InboxTab({
                       )
                     })}
                   </Row>
-                </Stack>
+                </Stack></Box>
               )
             })}
           </Stack>
@@ -231,12 +231,12 @@ export function InboxTab({
               const proposal = kind === 'proposal' ? matchProposal(proposals, raw, record.ticket) : undefined
               const rule = kind === 'rule' ? matchRule(rules, raw) : undefined
               return (
-                <Stack key={record.itemId} gap="xs">
+                <Box key={record.itemId} padding="sm" radius="md" border background="card"><Stack gap="xs">
                   <Text weight="semibold">{record.ticket ? `${record.ticket} · ${record.itemId}` : record.itemId}</Text>
                   <RecordDetails record={record} />
-                  {proposal ? <Row gap="xs" align="center" wrap><Badge tone="neutral">{proposal.role}</Badge><Text size="sm">{proposal.text}</Text></Row> : null}
-                  {rule ? <Stack gap="xs">{rule.examples.map((example, idx) => <Text key={`${record.itemId}:ex:${idx}`} muted size="sm">{example}</Text>)}</Stack> : null}
-                </Stack>
+                  {proposal ? <Row gap="xs" align="center" wrap><Badge tone="neutral">{proposal.role}</Badge><Markdown content={proposal.text} /></Row> : null}
+                  {rule ? <Box padding="xs" radius="sm" background="muted"><Stack gap="xs">{rule.examples.map((example, idx) => <Text key={`${record.itemId}:ex:${idx}`} muted size="sm">{example}</Text>)}</Stack></Box> : null}
+                </Stack></Box>
               )
             })}
           </Stack>
@@ -250,7 +250,7 @@ export function InboxTab({
   return (
     <Stack gap="md">
       {header}
-      {loading && !inbox ? <Spinner label="Loading inbox" /> : null}
+      {loading && !inbox ? <Skeleton shape="block" lines={3} label="Loading inbox" /> : null}
 
       <Card title="Worker Proposals (legacy record-only)">
         {proposals.length === 0 ? (
@@ -272,7 +272,8 @@ export function InboxTab({
                   </Row>
                   <Text>{item.text}</Text>
                   {item.note ? <Text muted size="sm">Note: {item.note}</Text> : null}
-                  <Input
+                  <Textarea
+                    rows={2}
                     label={`Note for ${item.id}`}
                     labelHidden
                     placeholder="Decision note"
@@ -313,9 +314,9 @@ export function InboxTab({
                     </Row>
                     {item.decision ? <Badge tone={decisionTone(item.decision)}>{item.decision}</Badge> : null}
                   </Row>
-                  {item.examples.slice(0, 3).map((example, idx) => (
+                  <Box padding="xs" radius="sm" background="muted"><Stack gap="xs">{item.examples.slice(0, 3).map((example, idx) => (
                     <Text key={`${item.kind}:${idx}`} muted size="sm">{example}</Text>
-                  ))}
+                  ))}</Stack></Box>
                   <Row gap="sm" wrap>
                     <Input
                       label={`Target file (${item.kind})`}
@@ -324,7 +325,8 @@ export function InboxTab({
                       disabled={disabled}
                       onChange={(value) => onRuleWhereChange(item.kind, value)}
                     />
-                    <Input
+                    <Textarea
+                      rows={2}
                       label={`Note (${item.kind})`}
                       placeholder="Decision note"
                       value={noteValue}

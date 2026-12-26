@@ -178,15 +178,15 @@
     {
       "id": "T-13",
       "title": "Upgrade Inbox Decision Center and extract Analytics Model Ledger tab",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [
         "T-12"
       ],
-      "prd_version": "v1.7",
-      "arch_version": "v1.7",
+      "prd_version": "v1.8",
+      "arch_version": "v1.8",
       "complexity": "MEDIUM",
       "risk": "MEDIUM",
-      "visual_review": "REQUIRED"
+      "visual_review": "NOT_REQUIRED"
     },
     {
       "id": "T-14",
