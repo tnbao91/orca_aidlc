@@ -234,19 +234,27 @@ def registered_worktree(root):
                          "Register the Git worktree in local Orca, then retry.")
 
 
-def route_worker_start(run, root):
+def route_worker_start(run, root, confirm_reuse=None):
     def routed(argv, timeout=None):
         if argv[:3] != ["orca", "orchestration", "worker-start"]:
             return run(argv, timeout=timeout)
-        options = argv[13:]
-        require(len(argv) >= 14 and argv[3:12:2] == ["--spec", "--task-title", "--worktree", "--agent", "--model"]
-                and argv[8] == "current" and (options == ["--json"]
-                or (len(options) == 3 and options[0] == "--effort" and options[2] == "--json")),
+        reuse = len(argv) == 11 and argv[7] == "--terminal" and argv[9:] == ["--keep-open", "--json"]
+        options = argv[13:-1]
+        managed = confirm_reuse is not None
+        if managed and options[-1:] == ["--keep-open"]:
+            options = options[:-1]
+        fresh = (len(argv) >= 14 and argv[7:12:2] == ["--worktree", "--agent", "--model"]
+                 and argv[8] == "current" and argv[-1] == "--json"
+                 and (not options or (len(options) == 2 and options[0] == "--effort")))
+        require(argv[3:7:2] == ["--spec", "--task-title"] and (fresh or (managed and reuse)),
                 "Unrecognized dispatch worker-start arguments; refusing to select a worktree")
         require(Path.cwd() == root, f"Dispatch is outside its assigned checkout {root}")
         repo_root(root)
         cmd = argv.copy()
-        cmd[8] = f"path:{root}"
+        if reuse:
+            confirm_reuse(argv[8])
+        else:
+            cmd[8] = f"path:{root}"
         cmd[4] = ("Before reading or editing any files, run git rev-parse --show-toplevel in your starting directory. "
                   f"The output must be exactly {str(root)!r}. If it differs or Git fails, stop and report the mismatch. "
                   + cmd[4])
@@ -254,10 +262,40 @@ def route_worker_start(run, root):
     return routed
 
 
+@contextlib.contextmanager
+def verified_implementation(dispatch, root, directory, handoff, result):
+    verify = dispatch.run_verification
+    verified = None
+
+    def checkout_identity():
+        return {"tree": snapshot(root, directory), "index": git_text(root, "write-tree")}
+
+    def verify_checkout_content(*args):
+        nonlocal verified
+        before = checkout_identity()
+        passed, failure = verify(*args)
+        if passed:
+            if checkout_identity() != before:
+                print("[Dispatch] Ticket checkout changed during implementation verification", file=sys.stderr)
+                raise SystemExit(1)
+            verified = before
+        return passed, failure
+
+    dispatch.run_verification = verify_checkout_content
+    try:
+        yield
+        require(verified and checkout_identity() == verified,
+                "Ticket checkout changed after implementation verification")
+        result.update(verified, state_digest=aidlc_state.state_digest(handoff))
+    finally:
+        dispatch.run_verification = verify
+
+
 def run_dispatch(root, receipt, argv):
     from worker_guard import dispatch_hooks
 
     code = 1
+    result = {}
     previous_argv = sys.argv
     try:
         repo_root(root)
@@ -265,7 +303,11 @@ def run_dispatch(root, receipt, argv):
         import dispatch
 
         sys.argv = ["dispatch.py", *argv]
-        with dispatch_hooks(dispatch, root, argv):
+        evidence = contextlib.nullcontext()
+        if "--trust-verify" in argv:
+            handoff = Path(argv[argv.index("--handoff") + 1])
+            evidence = verified_implementation(dispatch, root, receipt.parent, handoff, result)
+        with dispatch_hooks(dispatch, root, argv), evidence:
             dispatch.main()
         code = 0
     except SystemExit as err:
@@ -276,7 +318,7 @@ def run_dispatch(root, receipt, argv):
         traceback.print_exc()
     finally:
         sys.argv = previous_argv
-    write_json(receipt, {"code": code})
+    write_json(receipt, {"code": code, **result})
     return code
 
 

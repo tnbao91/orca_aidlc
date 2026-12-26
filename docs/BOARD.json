@@ -90,8 +90,10 @@
     {
       "id": "T-07",
       "title": "Guarded same-session retry and batch assignment decisions",
-      "status": "PENDING",
-      "depends_on": ["T-06"],
+      "status": "DONE",
+      "depends_on": [
+        "T-06"
+      ],
       "prd_version": "v1.5",
       "arch_version": "v1.5",
       "complexity": "HIGH",
