@@ -42,6 +42,29 @@ class TrustVerification(unittest.TestCase):
         dispatch.enforce_trust_selection(assignment, "terra", "high", 3)
         dispatch.enforce_trust_selection(assignment, "opus", "high", 2)
 
+    def test_paused_assignment_requires_explict_valid_escalation(self):
+        state = {"status": "ASSIGNMENT_PAUSED", "failures": 2, "spec": "", "trust_assignment": {
+            "number": 1, "failures": ["implementation", "verify"], "selection": ["terra", "medium", 3],
+        }}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dispatch, "load_state", return_value=state), \
+                patch.object(dispatch, "save_state") as save:
+            handoff = Path(tmp) / "handoff_s_abcdef_T-01.md"
+            handoff.touch()
+            options = (dispatch.load_routing(), "implement", handoff, False, False)
+            with self.assertRaises(SystemExit) as paused:
+                dispatch.prepare_state(*options, trust_verify=True)
+            self.assertEqual(paused.exception.code, dispatch.EXIT_ASSIGNMENT_PAUSED)
+            with self.assertRaises(SystemExit):
+                dispatch.prepare_state(*options, trust_verify=True, next_assignment=True, agent="luna")
+            save.assert_not_called()
+            dispatch.prepare_state(*options, trust_verify=True, next_assignment=True, effort="high")
+            self.assertEqual(state["trust_assignment"]["selection"], ["terra", "high", 3])
+            self.assertEqual(state["trust_assignment"]["number"], 2)
+            self.assertEqual(state["failures"], 2)
+            state["status"] = "BLOCKED"
+            with self.assertRaises(SystemExit):
+                dispatch.prepare_state(*options, trust_verify=True, next_assignment=True, agent="opus")
+
 
 if __name__ == "__main__":
     unittest.main()

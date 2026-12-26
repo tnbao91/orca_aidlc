@@ -19,6 +19,7 @@ from aidlc_state import (
     MAX_FAILURES,
     StateTamper,
     clear_cooldown,
+    handoff_tamper,
     mark_auth,
     load_state,
     mark_quota,
@@ -519,6 +520,8 @@ def run_trust_assignment(cfg: dict, handoff: Path, state: dict, agent: str | Non
         except SystemExit as exc:
             if exc.code == 3:
                 terminal = assignment.pop("terminal")
+                if not terminal:
+                    sys.exit("No confirmed terminal is available for a same-session retry.")
                 close_entry(exit_code=3)
                 continue
             if exc.code == EXIT_STATE_TAMPER:
@@ -538,6 +541,14 @@ def close_trust_session(handoff: Path, state: dict) -> None:
     assignment.pop("session", None)
     assignment.pop("terminal", None)
     save_state(handoff, state)
+    _active.update(dispatch="")
+
+def remember_trust_stop(handoff: Path, state: dict, stopped: bool) -> None:
+    assignment = state.get("trust_assignment")
+    if stopped and assignment is not None and not assignment["failures"]:
+        assignment.pop("session", None)
+        assignment.pop("terminal", None)
+        save_state(handoff, state)
 
 def wait_for_worker(
     handoff_path: Path, heading: str, before: int, dispatch_id: str, timeout_s: float, poll_s: float,
@@ -673,7 +684,8 @@ def run_with_fallback(
         note_stop({"event": "auth_error", "role": role, "agent": agent, "provider": provider, "detail": detail})
         if override_agent:
             dropped_exit(f"The agent '{agent}' was named with --agent, so dispatch does not switch providers.", auth_failed, quota_failed)
-        print("[Dispatch] Trying another provider...", file=sys.stderr)
+        if not assignment or not assignment.get("selection"):
+            print("[Dispatch] Trying another provider...", file=sys.stderr)
 
     def drop_for_quota(provider: str) -> None:
         excluded_providers.add(provider)
@@ -947,7 +959,8 @@ def run_with_fallback(
         _active.update(dispatch=dispatch_id, handoff=handoff_path, state=state if role != "review" else None, role=role,
                        agent=agent, provider=provider)
         outcome, detail = wait_for_worker(report, heading, before, dispatch_id, timeout_s, poll_s, watch)
-        _active.update(dispatch="")
+        if assignment is None:
+            _active.update(dispatch="")
         record_worker_end(role, agent, dispatch_id, outcome, report, report_len, handoff_path)
 
         if state_digest(handoff_path) != state_before:
@@ -957,16 +970,21 @@ def run_with_fallback(
         if outcome == "timeout":
             stopped = stop_worker(dispatch_id)
             note_stop({"event": "worker_stopped", "reason": "timeout", "role": role, "agent": agent, "provider": provider, "stopped": stopped})
+            remember_trust_stop(handoff_path, state, stopped)
             print(f"ERROR: Worker did not append {heading} within {timeout_s / 60:g} min and was stopped.", file=sys.stderr)
             sys.exit(1)
         if outcome == "auth":
             stopped = stop_worker(dispatch_id)
+            remember_trust_stop(handoff_path, state, stopped)
             print(f"[Dispatch] The worker is stuck on a credential error; {'stopped it' if stopped else 'could not confirm the stop'}.", file=sys.stderr)
             close_entry("auth")
             drop_for_auth(provider, agent, detail)
+            if assignment is not None:
+                dropped_exit("The assigned worker failed authentication.", auth_failed, quota_failed)
             continue
         if outcome == "idle":
             stopped = stop_worker(dispatch_id)
+            remember_trust_stop(handoff_path, state, stopped)
             note_stop({"event": "worker_stopped", "reason": "idle", "role": role, "agent": agent, "provider": provider, "stopped": stopped})
             print(
                 f"ERROR: Worker '{agent}' ({provider}) printed nothing new for {idle_s / 60:g} min and was "
@@ -979,15 +997,21 @@ def run_with_fallback(
             output = worker_health.output_text(read_worker_output(dispatch_id))
             if _last_raw["escalation"]:
                 output = f"{output}\n{_last_raw['escalation']}"
+            if assignment is not None:
+                remember_trust_stop(handoff_path, state, stop_worker(dispatch_id))
             bad_key = worker_health.auth_error(output)
             if bad_key:
                 close_entry("auth")
                 drop_for_auth(provider, agent, bad_key)
+                if assignment is not None:
+                    dropped_exit("The assigned worker failed authentication.", auth_failed, quota_failed)
                 continue
             if any(tok in output.lower() for tok in QUOTA_TOKENS) and not override_agent:
                 close_entry("quota")
                 print(f"[Dispatch] Worker on '{provider}' stopped on quota/rate limit. Auto-falling back...", file=sys.stderr)
                 drop_for_quota(provider)
+                if assignment is not None:
+                    dropped_exit("The assigned worker hit a usage limit.", auth_failed, quota_failed)
                 continue
             how = f"Orca reports the worker stopped ({detail}) without worker_done" if outcome == "stopped" else "Worker finished"
             note_stop({"event": "worker_stopped", "reason": detail or "no_report", "role": role, "agent": agent, "provider": provider,
@@ -1010,7 +1034,15 @@ def run_with_fallback(
             assignment["terminal"] = settle_trust_worker(dispatch_id, keep=True)
             if state_digest(handoff_path) != state_before:
                 state_tamper_exit("The dispatcher state changed before the worker settled.")
-            implementation_report = report.read_text("utf-8").rsplit(heading, 1)[-1].strip().splitlines()
+            live_report = report.read_text("utf-8")
+            tamper = handoff_tamper(live_report, spec, state.get("tags"))
+            if tamper:
+                feedback = "\n".join(tamper)
+                append_to_handoff(handoff_path, f"\n## GATE FEEDBACK\n\x60\x60\x60\n{feedback}\n\x60\x60\x60\n")
+                ledger_outcome("gate_failed")
+                record_failure(handoff_path, state, "gate", 3, findings.gate_findings(feedback))
+            implementation_report = re.split(rf"^{re.escape(heading)}[ \t]*$", live_report, flags=re.MULTILINE)[-1]
+            implementation_report = implementation_report.strip().splitlines()
             verdict = implementation_report[0].strip() if implementation_report else ""
             if verdict not in {"IMPLEMENTATION COMPLETE", "IMPLEMENTATION FAILED"}:
                 ledger_outcome("no_report")
@@ -1413,6 +1445,13 @@ def main():
         parser.error("--handoff is required")
     handoff_path = Path(args.handoff)
     if args.cleanup:
+        try:
+            existing = load_state(handoff_path)
+        except StateTamper as err:
+            state_tamper_exit(str(err))
+        assignment = (existing or {}).get("trust_assignment", {})
+        if assignment.get("session") or assignment.get("start_pending"):
+            sys.exit("Resolve the owned worker session before removing the dispatcher state.")
         waiting = proposals.undecided(ticket_id(handoff_path))
         if waiting:
             print(f"ERROR: Ticket {ticket_id(handoff_path)} has {len(waiting)} worker proposal(s) without the user's decision:", file=sys.stderr)
