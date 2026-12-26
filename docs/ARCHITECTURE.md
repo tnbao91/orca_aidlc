@@ -1,5 +1,5 @@
 # SYSTEM ARCHITECTURE
-- **Version:** `v1.8`
+- **Version:** `v1.9`
 
 ## 1. Tech Stack & Approved Dependencies
 - **Language / Framework:** [e.g., TypeScript strict, React / Next.js / Phaser]
@@ -27,6 +27,9 @@ Encode runtime boundaries directly into file names so both agents and linters en
 ## Template scheduler
 Use Python 3.10+ standard library, validated BOARD dependencies and isolated Git worktrees. Preserve dispatch locks and all approvals. Only the coordinator writes batch status. Persist recovery data under Git common dir. Retain context naming and URL comment rules.
 - For each new CLI or API, specify inputs, outputs, failure states and recovery steps in the handoff before review.
+
+## Project onboarding
+Filter the source project's PRD, architecture, Board and learned-rule decisions from the installer file list before copying files. This keeps existing target documents out of the template conflict flow. Keep the installer usable from a pipe and the Orca Setup panel. Gather requirements and write the canonical project docs in the Lead session before dispatch.
 
 ## Interactive Inbox
 Keep a locked durable queue scoped to Git workspace and branch, bind to a verified local Orca coordinator, validate source items and retain ambiguous deliveries for reconciliation. Use existing trusted plugin request channels, strict TypeScript and standard library Python. Restrict writes to local workspaces. Keep context-encoded filenames and URL-only code comment checks.

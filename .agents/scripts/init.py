@@ -5,9 +5,10 @@
     python3 .agents/scripts/init.py --add ~/old-app  # add the workflow to a project that already exists
     python3 .agents/scripts/init.py --check          # inside a project: check tools, agents, models and the git remote again
 
-A new project gets the template's files (no template history), a git repository with one commit,
+A new project gets the reusable template files (no template history), a git repository with one commit,
 .agents/template.json (so upgrade.py can merge later template versions), and a check of git, gh, Python and
-Orca. Agents and models that `orca agent installed` and `orca agent models` show as missing on this machine are
+Orca. The Lead writes the project specification and board after agreeing on requirements with the user.
+Agents and models that `orca agent installed` and `orca agent models` show as missing on this machine are
 taken out of routing in a second commit, so dispatch never picks a model it cannot start. Model ids are only
 ever removed, never guessed. --no-fix leaves routing as the template has it.
 """
@@ -31,6 +32,12 @@ RECORD = Path(".agents/template.json")
 ROUTING = Path(".agents/routing.json")
 ORCA_CONFIG = Path(".orca/config.json")
 PROJECT_OWNED = {"README.md", "LICENSE"}
+SOURCE_PROJECT_DOCS = {
+    "docs/PRD.md",
+    "docs/ARCHITECTURE.md",
+    "docs/BOARD.json",
+    "docs/learned_rules.json",
+}
 PLUGIN_SKIP_FILES = {"orca-plugin.json", "tsconfig.json"}
 PLUGIN_SKIP_PREFIXES = ("plugin/",)
 EXIT_CONFLICT = 9
@@ -75,6 +82,7 @@ class Template:
                 kind == "blob"
                 and mode in ("100644", "100755")
                 and path != str(RECORD)
+                and path not in SOURCE_PROJECT_DOCS
                 and path not in PLUGIN_SKIP_FILES
                 and not path.startswith(PLUGIN_SKIP_PREFIXES)
             ):
@@ -513,8 +521,9 @@ def next_steps(root: Path, rep: Report, github: bool) -> None:
         say("Fix the FAIL lines above before the first ticket, then run: python3 .agents/scripts/init.py --check")
     say("Next:")
     say(f"  1. Open {root} in Orca and start a Lead session ({lead}).")
-    say("  2. Tell it what to build. It asks questions, writes the docs and tickets, and runs every ticket itself.")
-    say("  Progress: python3 .agents/scripts/board.py --watch 10")
+    say("  2. Tell it what to build. The Lead asks about requirements and uses your answers "
+        "to create or update the PRD, architecture and ticket board.")
+    say("  After the Lead prepares the board: python3 .agents/scripts/board.py --watch 10")
     if not github:
         has_remote = bool(subprocess.run(["git", "remote"], cwd=root, capture_output=True, text=True).stdout.strip())
         if not has_remote:
