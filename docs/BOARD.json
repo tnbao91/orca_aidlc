@@ -233,6 +233,20 @@
       "complexity": "MEDIUM",
       "risk": "LOW",
       "visual_review": "REQUIRED"
+    },
+    {
+      "id": "T-22",
+      "title": "Align plugin fixtures with the typed Routing protocol",
+      "status": "PENDING",
+      "depends_on": [
+        "T-20",
+        "T-21"
+      ],
+      "prd_version": "v1.10",
+      "arch_version": "v1.10",
+      "complexity": "LOW",
+      "risk": "LOW",
+      "visual_review": "NOT_REQUIRED"
     }
   ],
   "followups": [
