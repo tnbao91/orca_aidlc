@@ -4,7 +4,7 @@ import { describe, mockHost, mount, mountWorker, test } from 'orca/testing'
 import scenarios from "./panel.check.ts"
 import * as panelModule from "./panel.tsx"
 import { runUpgradePlan } from "./services/setup-ops.ts"
-import type { BoardData, BoardTicket, RoutingData, RoutingPanelSaveInput, RoutingSaveResult, RoutingSnapshot, WorkspaceSnapshot } from './protocol.ts'
+import type { BoardData, BoardTicket, RoutingData, RoutingPanelSaveInput, RoutingPanelSnapshot, RoutingSaveResult, RoutingSnapshot, WorkspaceSnapshot } from './protocol.ts'
 import { createActivate, deactivate, type WorkerDeps } from './worker.ts'
 
 const LOCAL_PATH = '/repo/app'
@@ -365,7 +365,7 @@ const b = { ...a, workspaceId: 'b', name: 'Workspace B', path: '/b', branch: 'fe
 const save = { type: 'Button', text: 'Save Routing' }
 const routingTab = { label: 'Orca AI-DLC sections' }
 
-function snapshot(ws: typeof a, provider: string) {
+function snapshot(ws: typeof a, provider: string): RoutingPanelSnapshot & { routing: RoutingData; identity: NonNullable<RoutingPanelSnapshot['identity']> } {
   const { routing } = requests['routing.load']
   return {
     routing: { ...routing, providers: { [provider]: true }, catalog: [{ agent: provider, provider, tier: 2 }] },
@@ -381,7 +381,7 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-async function routingPanel(load: () => RoutingSnapshot | Promise<RoutingSnapshot>, saveRouting = async (): Promise<RoutingSaveResult> => ({ ok: true, error: null })) {
+async function routingPanel(load: () => RoutingPanelSnapshot | Promise<RoutingPanelSnapshot>, saveRouting = async (): Promise<RoutingSaveResult> => ({ ok: true, error: null })) {
   const host = mockHost({ requests: { ...requests, 'workspace.info': a, 'routing.load': load, 'routing.save': saveRouting } })
   const panel = await mount(panelModule, { host })
   const saves = () => (host.callsOf('plugin.request') as { name: string; input: unknown }[])
@@ -390,7 +390,7 @@ async function routingPanel(load: () => RoutingSnapshot | Promise<RoutingSnapsho
 }
 
 test('late Routing load from A cannot replace the B draft or its save identity', async () => {
-  const delayed = deferred<RoutingSnapshot>()
+  const delayed = deferred<RoutingPanelSnapshot>()
   const started = deferred<void>()
   const loadedB = deferred<void>()
   const current = snapshot(b, 'provider-b')
@@ -417,7 +417,7 @@ test('late Routing load from A cannot replace the B draft or its save identity',
 })
 
 test('failed B load clears the A draft and an older B reload cannot restore Save', async () => {
-  const delayed = deferred<RoutingSnapshot>()
+  const delayed = deferred<RoutingPanelSnapshot>()
   const started = deferred<void>()
   const failed = deferred<void>()
   let loads = 0

@@ -236,7 +236,7 @@ describe('Board host integration', () => {
   test('debounces refresh only while visible and cancels it on unmount', async () => {
     const host = mockHost({ requests: scenarios.populated.requests })
     const panel = await mount(panelModule, { host })
-    const boardCalls = () => host.callsOf('plugin.request').filter((call) => call.name === 'board.load').length
+    const boardCalls = () => (host.callsOf('plugin.request') as { name: string }[]).filter((call) => call.name === 'board.load').length
     const initial = boardCalls()
     await panel.post('board.refresh', { reason: 'agent_status' })
     await panel.post('board.refresh', { reason: 'agent_status' })

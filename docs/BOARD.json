@@ -237,7 +237,7 @@
     {
       "id": "T-22",
       "title": "Align plugin fixtures with the typed Routing protocol",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [
         "T-20",
         "T-21"
