@@ -14,7 +14,7 @@
 - **Required Assets:** [List sprites, backgrounds, videos, BGM and SFX, and who provides each]
 
 ## Template workflow
-One Lead coordinates concurrent independent tickets, handles approvals and integrates verified work serially. Bound concurrency, respect dependencies and retain failed work. No UI or assets.
+One Lead coordinates concurrent independent tickets, handles approvals and integrates verified work serially. Bound concurrency, respect dependencies and retain failed work. The scheduler runs from the CLI. The separate Orca plugin surfaces batch status and approvals.
 
 ## Interactive Inbox
 Users can approve, defer, reject or discuss a proposal, approve a rule or visual review, and see delivery and execution status. A verified Lead handles the work. Preserve offline decisions, avoid duplicates and show scheduler pauses and failures on the plugin Board. Require verification and a commit for applied changes.
@@ -40,4 +40,4 @@ Upgrade the Orca AI-DLC plugin panel to an Orca-native Control Tower synchronize
 - **Routing Progressive Disclosure & Setup/Ops Tools (`T-14`):** Unsaved-changes `<Callout>` with Save/Discard in Routing, collapsible Add/Remove Model and Advanced Thresholds sections, compact Complexity matrix; Setup/Ops upgraded with `<RadioGroup>` mode selector, `<CodeView>` scrollable live output, and UI for Template Upgrade (`ops.upgradePlan` / `ops.upgradeApply`) and Find Bad Ticket (`ops.bisect`).
 
 ## Reviewed Assertion Replacements in Hard Gate
-Allow a Lead-reviewed, frozen handoff spec to declare exact baseline assertion lines (`## Reviewed Assertion Replacements`) that a UI or behavior migration may replace in a specified test file (`T-15`). Reject any unapproved assertion removal and require at least as many added assertions as replaced assertions so net test coverage cannot drop.
+Allow a Lead-reviewed, frozen handoff spec to declare exact baseline assertion lines (`## Reviewed Assertion Replacements`) that a UI or behavior migration may replace in a specified test file (`T-15`). Reject any unapproved assertion removal and require at least as many added assertions as replaced assertions in the same test file.
