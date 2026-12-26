@@ -1,4 +1,5 @@
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -122,6 +123,29 @@ def is_comment_line(suffix: str, stripped: str) -> bool:
     if suffix in SLASH_CODE_EXTS:
         return bool(SLASH_COMMENT_LINE.match(stripped))
     return False
+
+ASSERTION_LINE_RE = re.compile(
+    r"(expect\(|assert\b|Assert\.|assert(?:Equal|NotEqual|True|False|Raises|In|Is)\b|pytest\.raises\b)"
+)
+
+def parse_reviewed_assertion_replacements(text: str) -> dict[str, Counter[str]]:
+    replacements: dict[str, Counter[str]] = {}
+    in_section = False
+    for line in text.splitlines():
+        if re.match(r"^#+\s*Reviewed Assertion Replacements\b", line, re.IGNORECASE):
+            in_section = True
+            continue
+        if in_section:
+            if line.startswith("#"):
+                break
+            match = re.match(r"^\s*[-*]\s*`([^`]+)`\s*:\s*`(.+)`\s*$", line)
+            if not match:
+                continue
+            rel = match.group(1).strip().lstrip("./")
+            baseline = match.group(2).strip()
+            if rel and baseline:
+                replacements.setdefault(rel, Counter())[baseline] += 1
+    return replacements
 
 def parse_spec(text: str) -> tuple[set[str], int]:
     allowed_files: set[str] = set()
@@ -369,12 +393,31 @@ def main():
 
         if "test" in f.lower() or "spec" in f.lower():
             diff_full = subprocess.check_output(["git", "diff", base, "--", f], text=True)
-            removed_assertions = re.findall(
-                r"^(?!--)-\s*.*(expect\(|assert\b|Assert\.|assert(?:Equal|NotEqual|True|False|Raises|In|Is)\b|pytest\.raises\b)",
-                diff_full, re.MULTILINE,
-            )
-            if removed_assertions:
-                errors.append(f"[TEST TAMPERING] Removed {len(removed_assertions)} assertion(s) in '{f}'.")
+            removed_lines = [
+                line[1:].strip()
+                for line in diff_full.splitlines()
+                if line.startswith("-") and not line.startswith("---") and ASSERTION_LINE_RE.search(line[1:])
+            ]
+            added_lines = [
+                line[1:].strip()
+                for line in diff_full.splitlines()
+                if line.startswith("+") and not line.startswith("+++") and ASSERTION_LINE_RE.search(line[1:])
+            ]
+            allowance = Counter(parse_reviewed_assertion_replacements(spec_text).get(f, {}))
+            approved_used = 0
+            unapproved = 0
+            for stripped_line in removed_lines:
+                if allowance[stripped_line] > 0:
+                    allowance[stripped_line] -= 1
+                    approved_used += 1
+                else:
+                    unapproved += 1
+            if unapproved:
+                errors.append(f"[TEST TAMPERING] Removed {unapproved} assertion(s) in '{f}'.")
+            elif approved_used and len(added_lines) < approved_used:
+                errors.append(
+                    f"[TEST TAMPERING] Reviewed assertion replacement(s) in '{f}' must be replaced by at least {approved_used} added assertion(s) (found {len(added_lines)})."
+                )
 
     if total_added_lines > max_lines:
         errors.append(f"[BLOAT] Added {total_added_lines} lines, exceeding MAX_NET_LINES ({max_lines}). Refactor concisely.")

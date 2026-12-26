@@ -1,12 +1,13 @@
-import { atom, read, set, update, plugin, Stack, Row, Text, Heading, Badge, Card, Tabs, Tab, Button, Input, Select, Collapsible, Spinner, EmptyState, type PanelContext } from 'orca'
+import { atom, read, set, update, plugin, Stack, Row, Text, Heading, Badge, Callout, IconButton, Progress, Tabs, Tab, Button, type PanelContext } from 'orca'
 import type {
   WorkspaceSnapshot, BoardData, UsageSnapshot, ModelLedgerSummary, ModelLedgerFilter,
-  LedgerRun, RoutingSnapshot, RoutingData, OrcaConfigData, InboxSnapshot, InitInput,
-  JobDoneEvent, JobStartResult, ProposalDecideInput, LearnedRuleDecideInput,
+  RoutingSnapshot, RoutingData, OrcaConfigData, InboxSnapshot, InitInput,
+  BisectInput, UpgradePlanResult, JobDoneEvent, JobStartResult, ProposalDecideInput, LearnedRuleDecideInput, LiveSyncSnapshot,
 } from './protocol.ts'
 import { BoardTab } from './ui/board-tab.tsx'
 import { RoutingTab, type AddModelFormState } from './ui/routing-tab.tsx'
 import { InboxTab } from './ui/inbox-tab.tsx'
+import { LedgerTab } from './ui/ledger-tab.tsx'
 import { SetupTab } from './ui/setup-tab.tsx'
 
 type Section = 'board' | 'ledger' | 'usage' | 'routing' | 'inbox' | 'setup'
@@ -14,6 +15,7 @@ const activeTab = atom<Section>('activeTab', 'board', { persist: 'workspace' })
 const workspace = atom<WorkspaceSnapshot | null>(null)
 const board = atom<BoardData | null>(null)
 const boardLoading = atom(false)
+const liveSync = atom<LiveSyncSnapshot | null>(null)
 const usage = atom<UsageSnapshot | null>(null)
 const ledger = atom<ModelLedgerSummary | null>(null)
 const ledgerFilter = atom<ModelLedgerFilter>({})
@@ -43,6 +45,9 @@ const inboxRuleWhere = atom<Record<string, string>>({})
 const inboxDecisionError = atom<string | null>(null)
 const inboxLockedIds = atom<Record<string, boolean>>({})
 const initForm = atom<InitInput>({ mode: 'check', folder: '.' })
+const upgradePlan = atom<UpgradePlanResult | null>(null)
+const upgradeLoading = atom(false)
+const bisectForm = atom<BisectInput>({ cmd: '', setup: '' })
 const activeJobId = atom<string | null>(null)
 const jobOutput = atom('')
 const lastJob = atom<JobDoneEvent | null>(null)
@@ -54,8 +59,8 @@ async function loadBoard(): Promise<void> {
   const generation = workspaceGeneration
   set(boardLoading, true)
   try {
-    const [nextBoard, nextUsage] = await Promise.all([plugin.request('board.load', undefined), plugin.request('usage.load', undefined)])
-    if (generation === workspaceGeneration) { set(board, nextBoard); set(usage, nextUsage) }
+    const [nextBoard, nextUsage, nextLiveSync] = await Promise.all([plugin.request('board.load', undefined), plugin.request('usage.load', undefined), plugin.request('orca.liveSync', undefined).catch(() => null)])
+    if (generation === workspaceGeneration) { set(board, nextBoard); set(usage, nextUsage); set(liveSync, nextLiveSync) }
   } finally { if (generation === workspaceGeneration) set(boardLoading, false) }
 }
 async function loadLedgerOnly(): Promise<void> {
@@ -126,7 +131,11 @@ function resetWorkspace(): void {
   set(ledgerFilter, {})
   set(ledgerSinceDraft, '')
   set(ledgerError, null)
+  set(upgradePlan, null)
+  set(upgradeLoading, false)
+  set(bisectForm, { cmd: '', setup: '' })
   set(board, null)
+  set(liveSync, null)
   set(usage, null)
   if (read(activeTab) === 'usage') set(activeTab, 'ledger')
 }
@@ -157,10 +166,21 @@ export function setup(ctx: PanelContext): void {
       await loadBoard()
     })
   }))
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  const clearRefresh = () => { if (refreshTimer !== undefined) clearTimeout(refreshTimer); refreshTimer = undefined }
+  ctx.signal.addEventListener('abort', clearRefresh, { once: true })
+  ctx.subscriptions.push({ dispose: () => { clearRefresh(); ctx.signal.removeEventListener('abort', clearRefresh) } })
+  ctx.subscriptions.push(plugin.on('board.refresh', () => {
+    if (!read(ctx.visible) || !['board', 'inbox'].includes(read(activeTab))) return
+    clearRefresh()
+    refreshTimer = setTimeout(() => { refreshTimer = undefined; if (read(ctx.visible) && ['board', 'inbox'].includes(read(activeTab))) run(loadActive) }, 250)
+  }))
   ctx.subscriptions.push(plugin.on('board.alert', (event) => set(bannerMessage, event.message)))
   run(() => loadWorkspaceAndActiveTab(ctx.signal))
 }
 function openFile(path: string): void { run(async () => { const result = await plugin.request('file.open', { path }); if (!result.ok) set(bannerMessage, result.error ?? 'Could not open file') }) }
+function focusTerminal(terminalId: string): void { run(async () => { const result = await plugin.request('orca.focusTerminal', { terminalId }); if (!result.ok) set(bannerMessage, result.error ?? 'Could not focus terminal') }) }
+function openWorkspace(workspaceId: string): void { run(async () => { const result = await plugin.request('orca.openWorkspace', { workspaceId }); if (!result.ok) set(bannerMessage, result.error ?? 'Could not open workspace') }) }
 function clearCooldown(provider: string): void { run(async () => {
   set(clearingProvider, provider)
   set(cooldownMessage, null)
@@ -220,207 +240,32 @@ function decideRule(input: LearnedRuleDecideInput): void {
   submitDecision(input.interactive?.itemId ?? input.kind, () => plugin.request('inbox.decideRule', input))
 }
 function startJob(start: () => Promise<JobStartResult>): void { run(async () => { const result = await start(); set(activeJobId, result.jobId); set(jobOutput, ''); set(lastJob, null) }) }
+function checkUpgrade(): void { run(async () => {
+  const generation = workspaceGeneration
+  set(upgradeLoading, true)
+  try { const result = await plugin.request('ops.upgradePlan', { diff: true }); if (generation === workspaceGeneration) set(upgradePlan, result) }
+  finally { if (generation === workspaceGeneration) set(upgradeLoading, false) }
+}) }
 function changeTab(value: string): void {
   if (value !== 'board' && value !== 'ledger' && value !== 'routing' && value !== 'inbox' && value !== 'setup') return
   set(activeTab, value); run(loadActive)
 }
 
-function formatRate(passed: number, failed: number): string {
-  const total = passed + failed
-  return total > 0 ? `${Math.round((100 * passed) / total)}%` : '—'
-}
-function formatFirstPass(passed: number, judged: number): string {
-  return judged > 0 ? `${passed}/${judged} (${Math.round((100 * passed) / judged)}%)` : `${passed}/${judged} (—)`
-}
-function formatSeconds(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return '—'
-  if (value === 0) return '0s'
-  if (value < 1) return `${Number(value.toFixed(1))}s`
-  const total = Math.round(value)
-  if (total < 60) return `${total}s`
-  const mins = Math.floor(total / 60)
-  const rem = total % 60
-  return rem > 0 ? `${mins}m${String(rem).padStart(2, '0')}s` : `${mins}m`
-}
-function formatTokens(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return '—'
-  return Math.round(value).toLocaleString('en-US')
-}
-function formatUsd(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return '—'
-  if (value === 0) return '$0.00'
-  return value < 0.01 ? `$${value.toFixed(4)}` : `$${value.toFixed(2)}`
-}
-function groupHistoryByTicket(history: LedgerRun[]): Array<[string, LedgerRun[]]> {
-  const byTicket = new Map<string, LedgerRun[]>()
-  for (const entry of history) {
-    const list = byTicket.get(entry.ticket)
-    if (list) list.push(entry)
-    else byTicket.set(entry.ticket, [entry])
-  }
-  return Array.from(byTicket.entries())
-}
-
-function attemptLabel(entry: LedgerRun): string {
-  if (entry.role !== 'implement') return `Attempt #${entry.attempt}`
-  const judged = ['passed', 'gate_failed', 'verify_failed'].includes(entry.outcome)
-  const retry = entry.attempt > 1 || (!entry.firstAttempt && (judged || entry.failures > 0))
-  return retry ? 'Rework' : 'Initial'
-}
-
-function LedgerTab() {
-  const data = read(ledger)
-  const filter = read(ledgerFilter)
-  const loading = read(ledgerLoading)
-  const error = read(ledgerError) ?? data?.error ?? null
-  const changeFilter = (next: ModelLedgerFilter) => {
-    const clean: ModelLedgerFilter = {}
-    if (next.role) clean.role = next.role
-    if (next.since && next.since.trim()) clean.since = next.since.trim()
-    set(ledgerFilter, clean)
-    set(ledger, null)
-    run(loadLedgerOnly)
-  }
-  const applySince = () => changeFilter({ ...filter, since: read(ledgerSinceDraft).trim() || undefined })
-  const groupedHistory = data?.history ? groupHistoryByTicket(data.history) : null
-  const totalLabel = filter.role || filter.since ? 'Filtered subtotal' : 'Total time'
-
-  return (
-    <Stack gap="md">
-      <Row gap="sm" align="end" wrap>
-        <Select
-          label="Role"
-          value={filter.role ?? 'all'}
-          options={[
-            { value: 'all', label: 'All' },
-            { value: 'review', label: 'Review' },
-            { value: 'implement', label: 'Implement' },
-            { value: 'audit', label: 'Audit' },
-          ]}
-          onChange={(value) => changeFilter({ ...filter, role: value === 'review' || value === 'implement' || value === 'audit' ? value : undefined })}
-        />
-        <Input
-          label="Since"
-          placeholder="YYYY-MM-DD"
-          value={read(ledgerSinceDraft)}
-          onChange={(value) => set(ledgerSinceDraft, value)}
-          onSubmit={applySince}
-        />
-        <Button size="sm" variant="outline" disabled={loading} onPress={applySince}>Apply</Button>
-        <Button size="sm" variant="outline" icon="refresh" disabled={loading} onPress={() => run(loadLedgerOnly)}>Refresh</Button>
-      </Row>
-
-      {loading ? <Spinner label="Loading ledger" /> : null}
-      {error ? (
-        <Card title="Ledger Error"><Text tone="danger">{error}</Text></Card>
-      ) : null}
-
-      {data && data.rows.length === 0 ? (
-        <Card title="Model Overview">
-          <EmptyState title="No ledger runs found" description="No runs matched the current filters." icon="bar-chart-3" />
-        </Card>
-      ) : null}
-
-      {data?.rows.map((row) => {
-        const reviewCount = row.reviewRuns ?? ((row.reviewOk ?? 0) + (row.reviewNeedsWork ?? 0))
-        const implCount = row.implRuns ?? (row.implPassed + row.implFailed)
-        const auditCount = row.auditRuns ?? (row.auditPassed + row.auditFailed)
-        const implVerdicts = row.implPassed + row.implFailed
-        const m = row.metrics
-        const problemsText = Object.entries(row.problems).map(([key, value]) => `${key}: ${value}`).join(', ') || 'none'
-        return (
-          <Card key={`${row.provider}:${row.agent}:${row.model}`} title={row.model}>
-            <Stack gap="xs">
-              <Text size="sm" weight="medium">
-                {`${row.runs} ${row.runs === 1 ? 'run' : 'runs'} · Review ${reviewCount} / Impl ${implCount} / Audit ${auditCount}`}
-              </Text>
-              <Text size="sm">
-                {`Total time: ${formatSeconds(m?.totalSeconds)} · Verdict median: ${formatSeconds(row.medianSeconds)}`}
-              </Text>
-              <Text size="sm">
-                {`Tokens: ${formatTokens(m?.totalTokens)} (${m ? `${m.tokenRuns}/${row.runs} runs` : 'unavailable'}) · USD: ${formatUsd(m?.costUsd)} (${m ? `${m.costRuns}/${row.runs} runs` : 'unavailable'})`}
-              </Text>
-              <Text muted size="sm">{`Problems: ${problemsText}`}</Text>
-              <Collapsible title="Implementation">
-                <Stack gap="xs">
-                  <Text size="sm">{`Gate: ${row.implPassed} passed, ${row.implFailed} failed (${formatRate(row.implPassed, row.implFailed)})`}</Text>
-                  <Text size="sm">{`Audits of own work: ${m ? `${m.auditedPassed} passed, ${m.auditedFailed} failed (${formatRate(m.auditedPassed, m.auditedFailed)})` : '—'}`}</Text>
-                  <Text size="sm">{`First pass: ${m ? formatFirstPass(m.firstPass, m.firstJudged) : '—'}`}</Text>
-                  <Text size="sm">{`Impl median: ${formatSeconds(m?.implMedianSeconds)} · P90: ${formatSeconds(m?.implP90Seconds)}`}</Text>
-                  <Text size="sm">{`Median tokens/impl: ${formatTokens(m?.implMedianTokens)} (${m ? `${m.implTokenRuns}/${implVerdicts} runs` : 'unavailable'})`}</Text>
-                  <Text size="sm">{`Cost/impl: ${formatUsd(m?.implCostPerRun)} (${m ? `${m.implCostRuns}/${implVerdicts} runs` : 'unavailable'})`}</Text>
-                  {!m ? <Text muted size="sm">Detailed metrics unavailable for legacy summary.</Text> : null}
-                </Stack>
-              </Collapsible>
-            </Stack>
-          </Card>
-        )
-      })}
-
-      <Card title="History">
-        <Stack gap="md">
-          {groupedHistory === null ? (
-            <Text muted size="sm">History unavailable for legacy summary.</Text>
-          ) : groupedHistory.length === 0 ? (
-            <Text muted size="sm">No run history recorded.</Text>
-          ) : (
-            groupedHistory.map(([ticket, runs]) => {
-              const secValues = runs.map((entry) => entry.seconds).filter((v): v is number => v != null && Number.isFinite(v))
-              const tokValues = runs.map((entry) => entry.usage?.total).filter((v): v is number => v != null && Number.isFinite(v))
-              const costValues = runs.map((entry) => entry.usage?.costUsd).filter((v): v is number => v != null && Number.isFinite(v))
-              const totalSec = secValues.length > 0 ? secValues.reduce((sum, v) => sum + v, 0) : null
-              const totalTok = tokValues.length > 0 ? tokValues.reduce((sum, v) => sum + v, 0) : null
-              const totalCost = costValues.length > 0 ? costValues.reduce((sum, v) => sum + v, 0) : null
-              return (
-                <Stack key={ticket} gap="xs">
-                  <Row gap="xs" align="center" justify="between" wrap>
-                    <Text weight="semibold">{ticket}</Text>
-                    <Badge tone="neutral">{`${runs.length} ${runs.length === 1 ? 'run' : 'runs'}`}</Badge>
-                  </Row>
-                  <Text muted size="sm">
-                    {`${totalLabel}: ${formatSeconds(totalSec)} (${secValues.length}/${runs.length}) · Tokens: ${formatTokens(totalTok)} (${tokValues.length}/${runs.length}) · USD: ${formatUsd(totalCost)} (${costValues.length}/${runs.length})`}
-                  </Text>
-                  {runs.map((entry) => (
-                    <Collapsible
-                      key={entry.run}
-                      title={`${entry.role} · ${entry.model} · ${attemptLabel(entry)} · ${entry.outcome}`}
-                    >
-                      <Stack gap="xs">
-                        <Text size="sm">{`Effort: ${entry.effort || '—'} · Attempt #${entry.attempt}`}</Text>
-                        <Text size="sm">{`Duration: ${formatSeconds(entry.seconds)} · Outcome: ${entry.outcome} · Audit: ${entry.auditOutcome ?? '—'}`}</Text>
-                        {entry.usage ? (
-                          <Text size="sm">
-                            {`Usage (${entry.usage.source}): Input ${formatTokens(entry.usage.input)} · Cached ${formatTokens(entry.usage.cached)} · Output ${formatTokens(entry.usage.output)} · Total ${formatTokens(entry.usage.total)} · USD ${formatUsd(entry.usage.costUsd)}`}
-                          </Text>
-                        ) : (
-                          <Text muted size="sm">Usage: unavailable</Text>
-                        )}
-                      </Stack>
-                    </Collapsible>
-                  ))}
-                </Stack>
-              )
-            })
-          )}
-        </Stack>
-      </Card>
-    </Stack>
-  )
-}
-
 export default function Panel() {
   const ws = read(workspace)
   const banner = read(bannerMessage)
+  const currentBoard = read(board)
   const selectedTab = read(activeTab) === 'usage' ? 'ledger' : read(activeTab)
   return <Stack gap="md">
-    <Row gap="sm" align="center" wrap><Heading level={1}>{ws?.name ?? 'Orca AI-DLC'}</Heading>{ws?.branch && ws.branch !== ws.name ? <Badge>{ws.branch}</Badge> : null}<Badge tone={ws?.isLocal === false ? 'warning' : ws?.hasAidlc ? 'success' : 'neutral'}>{ws?.isLocal === false ? 'Remote' : ws?.hasAidlc ? 'AI-DLC' : 'Not initialized'}</Badge></Row>
-    {ws?.notice || banner ? <Card title="Notice"><Stack gap="sm">{ws?.notice ? <Text>{ws.notice}</Text> : null}{banner ? <Row gap="sm" align="center" justify="between"><Text>{banner}</Text><Button size="xs" onPress={() => set(bannerMessage, null)}>Dismiss</Button></Row> : null}</Stack></Card> : null}
+    <Row gap="sm" align="center" wrap><Heading level={2}>{ws?.name ?? 'Orca AI-DLC'}</Heading>{ws?.branch && ws.branch !== ws.name ? <Badge>{ws.branch}</Badge> : null}<Badge tone={ws?.isLocal === false ? 'warning' : ws?.hasAidlc ? 'success' : 'neutral'}>{ws?.isLocal === false ? 'Remote' : ws?.hasAidlc ? 'AI-DLC' : 'Not initialized'}</Badge><IconButton icon="refresh" label="Refresh" onPress={() => run(loadActive)} /></Row>
+    {currentBoard && currentBoard.tickets.length > 0 ? <Stack gap="xs"><Progress label="Batch progress" value={Math.round(100 * currentBoard.counts.done / currentBoard.tickets.length)} /><Text size="sm">{`${currentBoard.counts.done}/${currentBoard.tickets.length} done · ${currentBoard.counts.running} running · ${currentBoard.counts.needs_you} needs you`}</Text></Stack> : null}
+    {ws?.notice || banner ? <Callout tone={ws?.isLocal === false ? "warning" : "accent"} title="Notice" icon="info"><Stack gap="sm">{ws?.notice ? <Text>{ws.notice}</Text> : null}{banner ? <Row gap="sm" align="center" justify="between"><Text>{banner}</Text><Button size="xs" onPress={() => set(bannerMessage, null)}>Dismiss</Button></Row> : null}</Stack></Callout> : null}
     <Tabs label="Orca AI-DLC sections" value={selectedTab} onChange={changeTab}>
-      <Tab value="board" label="Board"><BoardTab board={read(board)} cooldowns={read(usage)?.cooldowns ?? []} cooldownMessage={read(cooldownMessage)} clearingProvider={read(clearingProvider)} loading={read(boardLoading)} onRefresh={() => run(loadBoard)} onOpenFile={openFile} onClearCooldown={clearCooldown} /></Tab>
-      <Tab value="ledger" label="Model Ledger"><LedgerTab /></Tab>
-      <Tab value="routing" label="Routing"><RoutingTab snapshot={read(routingSnapshot)} draft={read(routingDraft)} configDraft={read(routingConfigDraft)} numericDrafts={read(routingNumDrafts)} addModelForm={read(addModelForm)} removeAgent={read(removeAgent)} loading={read(routingLoading)} saving={read(routingSaving)} saveMessage={read(routingSaveMessage)} onChangeDraft={(next) => set(routingDraft, next)} onChangeConfigDraft={(next) => set(routingConfigDraft, next)} onChangeNumericDraft={(key, value) => update(routingNumDrafts, (curr) => ({ ...curr, [key]: value }))} onChangeAddModelForm={(next) => set(addModelForm, next)} onChangeRemoveAgent={(agent) => set(removeAgent, agent)} onCommitRouting={commitRouting} onSyncNotice={(msg) => set(routingSaveMessage, msg)} onSave={saveRouting} onReload={() => run(loadRouting)} /></Tab>
-      <Tab value="inbox" label="Inbox"><InboxTab inbox={read(inbox)} includeDecided={read(includeDecided)} loading={read(inboxLoading)} busyKey={read(inboxBusyKey)} notes={read(inboxNotes)} ruleWhere={read(inboxRuleWhere)} decisionError={read(inboxDecisionError)} lockedKeys={read(inboxLockedIds)} onToggleIncludeDecided={(next) => { set(includeDecided, next); run(() => loadInbox(false)) }} onNoteChange={(key, value) => update(inboxNotes, (current) => ({ ...current, [key]: value }))} onRuleWhereChange={(key, value) => update(inboxRuleWhere, (current) => ({ ...current, [key]: value }))} onDecideProposal={decideProposal} onDecideRule={decideRule} onOpenFile={openFile} onRefresh={() => run(() => loadInbox(true))} /></Tab>
-      <Tab value="setup" label="Setup"><SetupTab workspacePath={ws?.path ?? null} hasAidlc={ws?.hasAidlc ?? false} initForm={read(initForm)} jobRunning={read(activeJobId) !== null} jobOutput={read(jobOutput)} lastJob={read(lastJob)} onInitFormChange={(next) => set(initForm, next)} onRunInit={() => startJob(() => plugin.request('ops.init', read(initForm)))} onOpenFile={openFile} /></Tab>
+      <Tab value="board" icon="layers" label="Board"><BoardTab liveSync={read(liveSync)} accounts={read(usage)?.accounts ?? []} onFocusTerminal={focusTerminal} onOpenWorkspace={openWorkspace} onOpenInbox={() => changeTab('inbox')} board={read(board)} cooldowns={read(usage)?.cooldowns ?? []} cooldownMessage={read(cooldownMessage)} clearingProvider={read(clearingProvider)} loading={read(boardLoading)} onRefresh={() => run(loadBoard)} onOpenFile={openFile} onClearCooldown={clearCooldown} /></Tab>
+      <Tab value="ledger" icon="bar-chart-3" label="Model Ledger"><LedgerTab data={read(ledger)} filter={read(ledgerFilter)} sinceDraft={read(ledgerSinceDraft)} loading={read(ledgerLoading)} error={read(ledgerError)} onFilter={(filter) => { set(ledgerFilter, filter); set(ledger, null); run(loadLedgerOnly) }} onSinceDraft={(value) => set(ledgerSinceDraft, value)} onRefresh={() => run(loadLedgerOnly)} /></Tab>
+      <Tab value="routing" icon="settings" label="Routing"><RoutingTab snapshot={read(routingSnapshot)} draft={read(routingDraft)} configDraft={read(routingConfigDraft)} numericDrafts={read(routingNumDrafts)} addModelForm={read(addModelForm)} removeAgent={read(removeAgent)} loading={read(routingLoading)} saving={read(routingSaving)} saveMessage={read(routingSaveMessage)} onChangeDraft={(next) => set(routingDraft, next)} onChangeConfigDraft={(next) => set(routingConfigDraft, next)} onChangeNumericDraft={(key, value) => update(routingNumDrafts, (curr) => ({ ...curr, [key]: value }))} onChangeAddModelForm={(next) => set(addModelForm, next)} onChangeRemoveAgent={(agent) => set(removeAgent, agent)} onCommitRouting={commitRouting} onSyncNotice={(msg) => set(routingSaveMessage, msg)} onSave={saveRouting} onReload={() => run(loadRouting)} /></Tab>
+      <Tab value="inbox" icon="bell" label="Inbox"><InboxTab inbox={read(inbox)} includeDecided={read(includeDecided)} loading={read(inboxLoading)} busyKey={read(inboxBusyKey)} notes={read(inboxNotes)} ruleWhere={read(inboxRuleWhere)} decisionError={read(inboxDecisionError)} lockedKeys={read(inboxLockedIds)} onToggleIncludeDecided={(next) => { set(includeDecided, next); run(() => loadInbox(false)) }} onNoteChange={(key, value) => update(inboxNotes, (current) => ({ ...current, [key]: value }))} onRuleWhereChange={(key, value) => update(inboxRuleWhere, (current) => ({ ...current, [key]: value }))} onDecideProposal={decideProposal} onDecideRule={decideRule} onOpenFile={openFile} onRefresh={() => run(() => loadInbox(true))} /></Tab>
+      <Tab value="setup" icon="wrench" label="Setup"><SetupTab workspacePath={ws?.path ?? null} hasAidlc={ws?.hasAidlc ?? false} initForm={read(initForm)} jobRunning={read(activeJobId) !== null} jobOutput={read(jobOutput)} lastJob={read(lastJob)} upgradePlan={read(upgradePlan)} upgradeLoading={read(upgradeLoading)} bisectForm={read(bisectForm)} onCheckUpgrade={checkUpgrade} onApplyUpgrade={() => startJob(() => plugin.request('ops.upgradeApply', {}))} onBisectFormChange={(next) => set(bisectForm, next)} onRunBisect={() => startJob(() => plugin.request('ops.bisect', read(bisectForm)))} onInitFormChange={(next) => set(initForm, next)} onRunInit={() => startJob(() => plugin.request('ops.init', read(initForm)))} onOpenFile={openFile} /></Tab>
     </Tabs>
   </Stack>
 }

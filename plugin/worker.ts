@@ -208,6 +208,40 @@ export function createActivate(overrides?: Partial<WorkerDeps>): (orca: OrcaWork
       }
     }
 
+    track(orca.panels.handle('orca.liveSync', withWs(async (ws) => {
+      let agents: HostResult<'agents.list'>['agents'] = []
+      let workspaces: HostResult<'workspace.list'>['workspaces'] = []
+      try {
+        if (orca.host.has('agents.list')) agents = (await orca.host.call('agents.list', ws.workspaceId ? { workspaceId: ws.workspaceId } : undefined)).agents
+      } catch { agents = [] }
+      try {
+        if (orca.host.has('workspace.list')) workspaces = (await orca.host.call('workspace.list', { includeStatus: true })).workspaces
+      } catch { workspaces = [] }
+      const worktrees = workspaces.filter((w) => w.kind === 'worktree')
+      const matching = ws.name ? worktrees.filter((w) => w.project === ws.name) : []
+      return {
+        agents: agents.map((a) => ({ terminalId: a.terminalId, title: a.title, agent: a.agent, state: a.state,
+          stateStartedAt: a.stateStartedAt, sessionId: a.sessionId ?? null, taskTitle: a.task?.title ?? null })),
+        worktrees: (matching.length ? matching : worktrees).map((w) => ({ workspaceId: w.id, name: w.name,
+          branch: w.branch, path: w.path, state: w.status?.state ?? null, unread: w.status?.unread ?? false,
+          terminalCount: w.status?.terminalCount ?? 0 })),
+        updatedAt: new Date().toISOString(),
+      }
+    })))
+    track(orca.panels.handle('orca.focusTerminal', async (input) => {
+      if (!input?.terminalId?.trim()) return { ok: false, error: 'Terminal ID is required.' }
+      try {
+        const { focused } = await orca.host.call('terminal.focus', { terminalId: input.terminalId })
+        return { ok: focused, error: focused ? null : 'Could not focus terminal.' }
+      } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) } }
+    }))
+    track(orca.panels.handle('orca.openWorkspace', async (input) => {
+      if (!input?.workspaceId?.trim()) return { ok: false, error: 'Workspace ID is required.' }
+      try {
+        await orca.host.call('workspace.open', { workspaceId: input.workspaceId })
+        return { ok: true, error: null }
+      } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) } }
+    }))
     track(orca.panels.handle('workspace.info', () => resolveWorkspaceSnapshot(orca, deps)))
     track(
       orca.panels.handle(
@@ -273,6 +307,7 @@ export function createActivate(overrides?: Partial<WorkerDeps>): (orca: OrcaWork
     track(
       orca.events.on('agent.status.changed', async () => {
         await refreshIfAidlc(await resolveWorkspaceSnapshot(orca, deps), false)
+        orca.panels.post('board.refresh', { reason: 'agent_status' })
       })
     )
     track(

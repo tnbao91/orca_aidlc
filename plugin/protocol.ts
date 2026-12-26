@@ -1,3 +1,17 @@
+export type LiveAgentInfo = {
+  terminalId: string | null; title: string | null; agent: string | null
+  state: 'working' | 'blocked' | 'waiting' | 'done'; stateStartedAt: number
+  sessionId: string | null; taskTitle: string | null
+}
+
+export type LiveWorktreeInfo = {
+  workspaceId: string; name: string; branch: string | null; path: string
+  state: 'working' | 'permission' | 'done' | 'active' | 'inactive' | null
+  unread: boolean; terminalCount: number
+}
+
+export type LiveSyncSnapshot = { agents: LiveAgentInfo[]; worktrees: LiveWorktreeInfo[]; updatedAt: string }
+
 export type WorkspaceSnapshot = {
   workspaceId: string | null
   name: string
@@ -309,6 +323,9 @@ export type JobDoneEvent = {
 
 declare module 'orca' {
   interface PluginRequests {
+    'orca.liveSync': { input: undefined; output: LiveSyncSnapshot }
+    'orca.focusTerminal': { input: { terminalId: string }; output: { ok: boolean; error: string | null } }
+    'orca.openWorkspace': { input: { workspaceId: string }; output: { ok: boolean; error: string | null } }
     'workspace.info': { input: undefined; output: WorkspaceSnapshot }
     'board.load': { input: undefined; output: BoardData }
     'usage.load': { input: undefined; output: UsageSnapshot }
@@ -336,6 +353,7 @@ declare module 'orca' {
     'workspace.updated': WorkspaceSnapshot
     'job.progress': JobProgressEvent
     'job.done': JobDoneEvent
+    'board.refresh': { reason: 'agent_status' | 'workspace_changed' }
     'board.alert': { ticketId: string; status: string; message: string }
   }
 }

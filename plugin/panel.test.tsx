@@ -496,6 +496,11 @@ describe('panel', () => {
     assert.equal(panel.persisted.workspace.activeTab, 'ledger')
     assert.ok(pluginRequests(host, 'ledger.load').length >= 1)
     assert.ok(panel.find({ label: 'Example model' }))
+    assert.ok(panel.find({ type: 'Table', label: 'Model comparison' }))
+    assert.ok(panel.findAll({ type: 'KeyValue' }).length >= 4)
+    await panel.press({ type: 'Button', text: 'Export JSON' })
+    assert.equal(host.callsOf('files.saveAs').length, 1)
+    assert.deepEqual(JSON.parse((host.callsOf('files.saveAs')[0] as { data: string }).data), scenarios.modelLedger.requests['ledger.load'])
 
     const before = pluginRequests(host, 'ledger.load').length
     await panel.post('workspace.updated', {
@@ -595,6 +600,9 @@ describe('panel', () => {
       persisted: scenarios.modelLedger.persisted,
     })
     assert.ok(edgePanel.find({ text: '5 runs · Review 1 / Impl 3 / Audit 1' }))
+    await edgePanel.sort({ label: 'Model comparison' }, 'runs')
+    assert.deepEqual(edgePanel.rowsOf({ label: 'Model comparison' }), ['p:zero:Zero Metrics Model', 'p:legacy:Legacy Model'])
+    await edgePanel.selectRows({ label: 'Model comparison' }, ['p:zero:Zero Metrics Model'])
     assert.ok(edgePanel.find({ text: 'Total time: 0s · Verdict median: 0s' }))
     assert.ok(edgePanel.find({ text: 'Tokens: 0 (1/1 runs) · USD: $0.00 (1/1 runs)' }))
     assert.ok(edgePanel.find({ text: 'Total time: 0s (1/1) · Tokens: 0 (1/1) · USD: $0.00 (1/1)' }))
@@ -602,6 +610,7 @@ describe('panel', () => {
     for (const role of ['review', 'audit']) assert.ok(edgePanel.find({ label: new RegExp('^' + role + ' · Legacy Model · Attempt #1') }))
     assert.ok(edgePanel.find({ label: 'implement · Legacy Model · Initial · running' }))
     assert.equal(edgePanel.find({ label: /Rework/ }), null)
+    await edgePanel.selectRows({ label: 'Model comparison' }, ['p:legacy:Legacy Model'])
     const implToggles = edgePanel.findAll({ type: 'Collapsible', label: 'Implementation' })
     await edgePanel.toggle(implToggles[0])
     assert.ok(edgePanel.find({ text: 'Detailed metrics unavailable for legacy summary.' }))
@@ -619,6 +628,9 @@ describe('panel', () => {
       persisted: scenarios.modelLedger.persisted,
     })
     assert.ok(noHistoryPanel.find({ text: 'History unavailable for legacy summary.' }))
+    const kpis = noHistoryPanel.findAll({ type: 'KeyValue' }).flatMap((node) => node.props.items as Array<{ label: string; value: unknown }>)
+    assert.equal(kpis.find((item) => item.label === 'Total Cost (USD)')?.value, '—')
+    assert.equal(kpis.find((item) => item.label === 'Total Tokens')?.value, '—')
     await noHistoryPanel.unmount()
   })
 

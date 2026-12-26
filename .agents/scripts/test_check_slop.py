@@ -291,5 +291,56 @@ class SecurityAndSyntaxTest(unittest.TestCase):
             repo.close()
 
 
+class ReviewedAssertionReplacementTest(unittest.TestCase):
+    def make_repo(self, replacements=None):
+        repo = Repo(["src/a.test.js"])
+        repo.write("src/a.test.js", "assert.ok(oldSpinner)\nassert.equal(oldCount, 1)\n")
+        repo.git("add", "-A")
+        repo.git("commit", "-qm", "baseline test")
+        if replacements:
+            block = "\n".join(f"- `{rel}`: `{line}`" for rel, line in replacements)
+            repo.handoff.write_text(repo.handoff.read_text() + f"\n## Reviewed Assertion Replacements\n{block}\n")
+        return repo
+
+    def test_unapproved_removed_assertion_still_fails(self):
+        repo = self.make_repo()
+        try:
+            repo.write("src/a.test.js", "assert.ok(newSkeleton)\nassert.equal(oldCount, 1)\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("[TEST TAMPERING] Removed 1 assertion(s)", out)
+        finally:
+            repo.close()
+
+    def test_exact_reviewed_replacement_passes_when_replaced(self):
+        repo = self.make_repo([("src/a.test.js", "assert.ok(oldSpinner)")])
+        try:
+            repo.write("src/a.test.js", "assert.ok(newSkeleton)\nassert.equal(oldCount, 1)\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 0, out)
+        finally:
+            repo.close()
+
+    def test_reviewed_replacement_fails_without_added_assertion(self):
+        repo = self.make_repo([("src/a.test.js", "assert.ok(oldSpinner)")])
+        try:
+            repo.write("src/a.test.js", "assert.equal(oldCount, 1)\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("must be replaced by at least 1 added assertion", out)
+        finally:
+            repo.close()
+
+    def test_reviewed_replacement_is_one_to_one_and_scoped_to_file(self):
+        repo = self.make_repo([("src/other.test.js", "assert.ok(oldSpinner)")])
+        try:
+            repo.write("src/a.test.js", "assert.ok(newSkeleton)\nassert.equal(oldCount, 1)\n")
+            rc, out = repo.gate()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("[TEST TAMPERING] Removed 1 assertion(s)", out)
+        finally:
+            repo.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

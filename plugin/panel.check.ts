@@ -8,6 +8,7 @@ function requests(workspace: WorkspaceSnapshot, tickets: BoardTicket[], proposal
   const board: BoardData = { workspace, generatedAt: '2026-01-01', counts: { running: tickets.filter((t) => t.column === 'running').length, needs_you: tickets.filter((t) => t.column === 'needs_you').length, waiting_lead: 0, pending: 0, done: 0 }, tickets, health: [], error: null }
   return {
     'workspace.info': workspace, 'board.load': board,
+    'orca.liveSync': { agents: [{ terminalId: 'term-1', title: 'T-01', agent: 'agent', state: 'working' as const, stateStartedAt: 1767225600000, sessionId: null, taskTitle: 'T-01' }], worktrees: [{ workspaceId: 'other', name: 'Feature', branch: 'feature', path: '/other', state: 'working' as const, unread: false, terminalCount: 1 }], updatedAt: '2026-01-01' },
     'usage.load': { thresholdPercent: 80, accounts: [], cooldowns: [], updatedAt: '2026-01-01', error: null },
     'usage.clearCooldown': { ok: true, output: '' }, 'ledger.load': { rows: [], totalRuns: 0, error: null },
     'routing.load': { routing, config: null, installed: [], error: null }, 'routing.save': { ok: true, error: null },
