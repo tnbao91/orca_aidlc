@@ -1,5 +1,5 @@
 # PRODUCT / GAME REQUIREMENTS DOCUMENT (PRD / GDD)
-- **Version:** `v1.8`
+- **Version:** `v1.9`
 - **Status:** `DRAFT`
 
 ## 1. Overview & Core Objectives
@@ -15,6 +15,8 @@
 
 ## Template workflow
 One Lead coordinates concurrent independent tickets, handles approvals and integrates verified work serially. Bound concurrency, respect dependencies and retain failed work. The scheduler runs from the CLI. The separate Orca plugin surfaces batch status and approvals.
+
+When a user installs the workflow with `init.py` or `--add`, the Lead asks about the target project before creating its PRD, architecture and Board. Reuse the target project's own materials where present. For a clone used for a new project, confirm the intended use and start the new specification and backlog from the agreed project requirements.
 
 ## Interactive Inbox
 Users can approve, defer, reject or discuss a proposal, approve a rule or visual review, and see delivery and execution status. A verified Lead handles the work. Preserve offline decisions, avoid duplicates and show scheduler pauses and failures on the plugin Board. Require verification and a commit for applied changes.

@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.8",
-  "arch_version": "v1.8",
+  "prd_version": "v1.9",
+  "arch_version": "v1.9",
   "tickets": [
     {
       "id": "T-01",
@@ -198,6 +198,17 @@
       "prd_version": "v1.8",
       "arch_version": "v1.8",
       "complexity": "MEDIUM",
+      "risk": "MEDIUM",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-16",
+      "title": "Create project-owned specs and board during onboarding",
+      "status": "DONE",
+      "depends_on": [],
+      "prd_version": "v1.9",
+      "arch_version": "v1.9",
+      "complexity": "LOW",
       "risk": "MEDIUM",
       "visual_review": "NOT_REQUIRED"
     }

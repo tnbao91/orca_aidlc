@@ -23,6 +23,17 @@ separately with `orca plugin install tnbao91/orca_aidlc`. Use
 `orca plugin open tnbao91.aidlc --panel aidlc` to open it and
 `orca plugin update tnbao91.aidlc` to update it.
 
+After `init.py` or `--add`, open a Lead session and agree on the project
+requirements. The installer copies the workflow. The Lead creates the
+project's PRD, architecture and Board during inception. With `--add`,
+the Lead uses any existing project docs as context. The sidebar Board
+becomes available when the Lead writes `docs/BOARD.json`.
+
+A direct Git clone contains Orca AI-DLC's own docs and backlog. To use that
+checkout for a new project, tell the Lead during inception. Once you agree
+on the requirements, the Lead writes the new project docs and starts a
+fresh Board.
+
 During `--add`, existing project files take precedence, including README and
 LICENSE. During upgrade, the template updates its own files and preserves
 project-owned README, LICENSE, PRD, architecture, board, learned-rule decisions

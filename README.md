@@ -15,10 +15,15 @@ curl -fsSL https://raw.githubusercontent.com/tnbao91/orca_aidlc/main/.agents/scr
 ```
 
 Open `~/my-game` in Orca, start a Lead session and describe what you want to
-build. The installer checks local tools, agents and models. For an existing
-project, run `python3 .agents/scripts/init.py --add /path/to/project` from a
-clone of this template. [Setup and upgrades](docs/OPERATIONS.md#setup-and-upgrades)
-covers routing checks, GitHub setup and template updates.
+build. The Lead asks about your requirements before writing your PRD,
+architecture and ticket board. For an existing project, run
+`python3 .agents/scripts/init.py --add /path/to/project` from a clone of
+this repo. The installer preserves the project's own docs.
+
+If you open a direct clone as a new project, tell the Lead to set up a new
+project so it starts with specs and tickets based on your answers.
+[Setup and upgrades](docs/OPERATIONS.md#setup-and-upgrades) covers routing
+checks, GitHub setup and template updates.
 
 ## Orca plugin
 
@@ -42,9 +47,8 @@ or the **AI-DLC** status bar item.
 
 ## Workflow
 
-The Lead follows [AGENTS.md](AGENTS.md) to update the [PRD](docs/PRD.md),
-[architecture](docs/ARCHITECTURE.md) and [ticket board](docs/BOARD.json), then
-writes a handoff for each ticket.
+The Lead follows [AGENTS.md](AGENTS.md) to prepare the project's PRD,
+architecture and ticket board, then writes a handoff for each ticket.
 
 - For one ticket, use `worker_guard.py` with `--trust-verify`. For a batch, use
   `scheduler.py` on a clean feature branch. It runs tickets in separate

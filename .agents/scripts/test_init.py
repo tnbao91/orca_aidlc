@@ -16,6 +16,12 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 FIXTURES = HERE / "fixtures"
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+PROJECT_DOCS = {
+    "docs/PRD.md": "# Source project requirements\n",
+    "docs/ARCHITECTURE.md": "# Source project architecture\n",
+    "docs/BOARD.json": '{"tickets":[{"id":"T-01","status":"DONE"}]}\n',
+    "docs/learned_rules.json": '{"decisions":[{"kind":"source-rule"}]}\n',
+}
 
 FAKE_ORCA = """#!/usr/bin/env python3
 import os, sys
@@ -52,6 +58,9 @@ class InitTest(unittest.TestCase):
                 dst = self.tpl / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
+        (self.tpl / "docs").mkdir(exist_ok=True)
+        for rel, content in PROJECT_DOCS.items():
+            (self.tpl / rel).write_text(content)
         git(self.tpl, "init", "-q", "-b", "main")
         git(self.tpl, "add", "-A")
         git(self.tpl, "commit", "-qm", "template v1")
@@ -88,8 +97,10 @@ class InitTest(unittest.TestCase):
     def test_new_project(self):
         res = self.init(str(self.proj))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        for rel in ("AGENTS.md", ".agents/scripts/dispatch.py", ".orca/config.json", "docs/PRD.md", ".gitignore"):
+        for rel in ("AGENTS.md", ".agents/scripts/dispatch.py", ".orca/config.json", "docs/OPERATIONS.md", ".gitignore"):
             self.assertTrue((self.proj / rel).is_file(), rel)
+        for rel in PROJECT_DOCS:
+            self.assertFalse((self.proj / rel).exists(), rel)
         self.assertTrue(os.access(self.proj / ".agents/scripts/init.py", os.R_OK))
         record = json.loads((self.proj / ".agents/template.json").read_text())
         self.assertEqual(record["commit"], git(self.tpl, "rev-parse", "HEAD").strip())
@@ -196,8 +207,23 @@ class InitTest(unittest.TestCase):
         self.assertIn(".agents/handoff_*.md", ignore)
         self.assertEqual(ignore.count(".env"), 1)
         self.assertTrue((self.proj / "AGENTS.md").is_file())
+        for rel in PROJECT_DOCS:
+            self.assertFalse((self.proj / rel).exists(), rel)
         self.assertEqual(git(self.proj, "log", "-1", "--format=%s").split(" ")[0:3], ["chore:", "add", "Orca"])
         self.assertEqual(git(self.proj, "status", "--porcelain"), "")
+
+    def test_add_preserves_existing_project_docs(self):
+        self.proj.mkdir()
+        (self.proj / "docs").mkdir()
+        for rel in PROJECT_DOCS:
+            (self.proj / rel).write_text("my project content\n")
+
+        res = self.init("--add", str(self.proj))
+
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for rel in PROJECT_DOCS:
+            self.assertEqual((self.proj / rel).read_text(), "my project content\n", rel)
+            self.assertFalse((self.proj / f"{rel}.upgrade-new").exists(), rel)
 
     def test_add_with_own_agents_md_stops_before_commit(self):
         self.proj.mkdir()
@@ -236,6 +262,8 @@ class InitTest(unittest.TestCase):
         self.assertTrue(text.startswith("# My note for the Lead"))
         self.assertTrue(text.endswith("A line the template added.\n"))
         self.assertFalse((self.proj / "AGENTS.md.upgrade-new").exists())
+        for rel in PROJECT_DOCS:
+            self.assertFalse((self.proj / rel).exists(), rel)
 
     def test_skips_orca_plugin_files(self):
         (self.tpl / "orca-plugin.json").write_text('{"id":"aidlc"}\n')
