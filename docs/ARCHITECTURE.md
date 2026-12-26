@@ -1,5 +1,5 @@
 # SYSTEM ARCHITECTURE
-- **Version:** `v1.6`
+- **Version:** `v1.7`
 
 ## 1. Tech Stack & Approved Dependencies
 - **Language / Framework:** [e.g., TypeScript strict, React / Next.js / Phaser]
@@ -43,3 +43,6 @@ Reuse deterministic spec lint, frozen handoff state, the hard gate and dispatch 
 Persist the assignment number, counted outcomes, selected model and effort, owned worker identity and decision needed across interruptions. Advance only from a confirmed outcome. Retry in the same agent session after verifying its ownership. When the session cannot be confirmed, retain the changes and report the interruption. Require an explicit Lead decision before opening the second assignment. Preserve the failure report, diff and logs for user intervention after exhaustion. Keep infrastructure failures out of the counted attempt budget.
 
 Enforce the normal tier ceiling in dispatch before launch, including direct selections and provider fallback. Retain the second assignment's counted outcomes and the Tier 1 approval and consumption in durable ticket state. Require two completed assignments and confirmed worker settlement before launching the explicitly approved Tier 1 model. Record consumption before invoking the worker to prevent a second launch on interruption or ambiguous delivery. This launch uses the normal worker guard, hard gate, frozen verification and scheduler publication checks.
+
+## Plugin Control Tower UI/UX & Orca App Sync
+Keep `"ui": "components"` targeting Orca Components Catalog v4 (`Box`, `Callout`, `KeyValue`, `Separator`, `Skeleton`, `CodeView`, `Markdown`, `Toolbar`, `IconButton`, `Textarea`, `RadioGroup`, `Field`, `Progress`, sortable `Table`) and Host API 1.10 (`agents.list`, `workspace.list`, `terminal.focus`, `workspace.open`, `files.saveAs`). All new host calls must degrade gracefully when unsupported or when a call fails, without breaking offline/mock tests. Keep `LedgerTab` isolated in `plugin/ui/ledger-tab.tsx` and remove dead inline ledger code from `plugin/ui/board-tab.tsx`. Preserve all existing Interactive Inbox payload contracts, legacy summary fallbacks, URL-only comment hygiene, and zero warnings/errors in `orca plugin check .` and `orca plugin test .`.

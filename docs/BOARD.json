@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.6",
-  "arch_version": "v1.6",
+  "prd_version": "v1.7",
+  "arch_version": "v1.7",
   "tickets": [
     {
       "id": "T-01",
@@ -132,6 +132,50 @@
       "complexity": "HIGH",
       "risk": "HIGH",
       "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-11",
+      "title": "Add live Orca agent, worktree, and terminal sync in protocol and worker",
+      "status": "PENDING",
+      "depends_on": [],
+      "prd_version": "v1.7",
+      "arch_version": "v1.7",
+      "complexity": "MEDIUM",
+      "risk": "MEDIUM",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-12",
+      "title": "Upgrade plugin shell header, live auto-sync, and Board Mission Control",
+      "status": "PENDING",
+      "depends_on": ["T-11"],
+      "prd_version": "v1.7",
+      "arch_version": "v1.7",
+      "complexity": "MEDIUM",
+      "risk": "MEDIUM",
+      "visual_review": "REQUIRED"
+    },
+    {
+      "id": "T-13",
+      "title": "Upgrade Inbox Decision Center and extract Analytics Model Ledger tab",
+      "status": "PENDING",
+      "depends_on": ["T-12"],
+      "prd_version": "v1.7",
+      "arch_version": "v1.7",
+      "complexity": "MEDIUM",
+      "risk": "MEDIUM",
+      "visual_review": "REQUIRED"
+    },
+    {
+      "id": "T-14",
+      "title": "Upgrade Routing progressive disclosure and Setup/Ops Upgrade & Bisect",
+      "status": "PENDING",
+      "depends_on": ["T-13"],
+      "prd_version": "v1.7",
+      "arch_version": "v1.7",
+      "complexity": "MEDIUM",
+      "risk": "MEDIUM",
+      "visual_review": "REQUIRED"
     }
   ],
   "followups": [
