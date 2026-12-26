@@ -213,8 +213,8 @@
       "visual_review": "NOT_REQUIRED"
     },
     {
-      "id": "T-17",
-      "title": "Bind Routing drafts and saves to their workspace",
+      "id": "T-20",
+      "title": "Bind Routing saves and recognize workflows before inception (replaces T-17 and T-18)",
       "status": "PENDING",
       "depends_on": [],
       "prd_version": "v1.10",
@@ -224,21 +224,8 @@
       "visual_review": "REQUIRED"
     },
     {
-      "id": "T-18",
-      "title": "Recognize installed workflows before the project Board exists",
-      "status": "PENDING",
-      "depends_on": [
-        "T-17"
-      ],
-      "prd_version": "v1.10",
-      "arch_version": "v1.10",
-      "complexity": "MEDIUM",
-      "risk": "MEDIUM",
-      "visual_review": "REQUIRED"
-    },
-    {
-      "id": "T-19",
-      "title": "Consolidate Model Ledger details and remove obsolete Usage",
+      "id": "T-21",
+      "title": "Verify the approved Model Ledger cleanup (replaces T-19)",
       "status": "PENDING",
       "depends_on": [],
       "prd_version": "v1.10",
