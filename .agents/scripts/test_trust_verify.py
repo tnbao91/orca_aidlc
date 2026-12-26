@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -57,6 +58,10 @@ class TrustVerification(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 dispatch.prepare_state(*options, trust_verify=True, next_assignment=True, agent="luna")
             save.assert_not_called()
+            paused_state = deepcopy(state)
+            dispatch.prepare_state(*options, trust_verify=True, next_assignment=True, agent="opus")
+            self.assertEqual(state["trust_assignment"]["selection"], ["opus", "medium", 2])
+            state.update(paused_state)
             dispatch.prepare_state(*options, trust_verify=True, next_assignment=True, effort="high")
             self.assertEqual(state["trust_assignment"]["selection"], ["terra", "high", 3])
             self.assertEqual(state["trust_assignment"]["number"], 2)

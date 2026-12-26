@@ -147,7 +147,7 @@ def classify(entry: dict, now: float) -> tuple[str, str]:
             return "needs_you", "BLOCKED after both assignments: read the retained reports and wait for user intervention"
         if status == "ASSIGNMENT_PAUSED":
             return "lead", "first assignment paused: read both reports before choosing a second assignment"
-        if status == "VERIFIED" and board_status != "PENDING_USER_REVIEW":
+        if status == "VERIFIED" and board_status not in {"BLOCKED", "PENDING_USER_REVIEW"}:
             return "lead", "verified: check the required approvals and integrate"
     if board_status == "BLOCKED" or (state and state.get("status") == "BLOCKED"):
         return "needs_you", f"BLOCKED after {state.get('failures', MAX_FAILURES) if state else MAX_FAILURES} failed attempts: decide, then the Lead runs --reset"

@@ -1411,7 +1411,7 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
             if agent in same_model_agents(previous[0]) and not effort:
                 sys.exit("Specify a higher effort to reuse the same model for the second assignment.")
             _, _, _, levels = resolve_launch(agent)
-            requested = effort or parse_spec_tag(state["spec"], "IMPLEMENT_EFFORT", "") or "high"
+            requested = effort or previous[1] or "medium"
             resolved = fit_effort(agent, requested.lower(), levels, bool(effort))
             next_round = {"number": 2, "failures": [], "previous_selection": previous}
             tier = catalog_tier(cfg, agent, 0)
