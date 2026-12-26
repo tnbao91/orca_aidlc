@@ -226,7 +226,7 @@
     {
       "id": "T-21",
       "title": "Verify the approved Model Ledger cleanup (replaces T-19)",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [],
       "prd_version": "v1.10",
       "arch_version": "v1.10",
