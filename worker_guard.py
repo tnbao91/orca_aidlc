@@ -13,7 +13,9 @@ SETTLED = ("succeeded", "failed")
 ACTIVE = ("queued", "pending", "assigned", "dispatched", "running", "ready", "starting")
 QUOTA_KINDS = {"usagelimitreached", "ratelimited", "quotaexceeded", "resourceexhausted"}
 KEEP_FLAGS = ("keepOpen", "keepOpenByDefault", "keptOpen", "userKeptOpen")
+PROTECTED_KEEP_FLAGS = ("keepOpenByDefault", "userKeptOpen")
 SHOW_TIMEOUT = 15
+SETTLEMENT_TIMEOUT = 30
 
 
 def record(value):
@@ -51,6 +53,7 @@ class Worker:
         self.handle = next(iter(names), "")
         self.conflicting_receipt = len(names) > 1
         self.kept = any(start.get(key) for key in KEEP_FLAGS)
+        self.protected_keep = any(start.get(key) for key in PROTECTED_KEEP_FLAGS)
         self.began = began
         self.checkpoint = False
         self.failure = ""
@@ -59,13 +62,20 @@ class Worker:
         self.safe = False
         self.issue = ""
         self.outcome = ""
+        self.managed = False
+        self.origin = dispatch_id
+        self.resource_id = ""
+        self.prior_owner = ""
+        self.confirmed_handle = ""
 
 
 class DispatchGuard:
-    def __init__(self, dispatch, root):
+    def __init__(self, dispatch, root, managed=False):
         self.dispatch = dispatch
         self.worker = None
-        self.routes = route_worker_start(dispatch.orca_record.run, root)
+        self.root = root
+        self.managed = managed
+        self.routes = route_worker_start(dispatch.orca_record.run, root, self.confirm_reuse if managed else None)
         self.health = dispatch.worker_health
         self.wait = dispatch.wait_for_worker
         self.mail = dispatch.check_mail
@@ -93,7 +103,10 @@ class DispatchGuard:
         if argv[:3] != ["orca", "orchestration", "worker-start"]:
             return self.routes(argv, timeout=timeout)
 
-        self.worker = None
+        previous = self.worker
+        reuse = argv[7:8] == ["--terminal"]
+        if previous and previous.confirmed_handle and not reuse:
+            raise SchedulerError("Refusing to start a fresh worker while the previous terminal is retained")
         began = time.monotonic()
         try:
             response = self.routes(argv, timeout=timeout)
@@ -105,12 +118,23 @@ class DispatchGuard:
             self.missing_start()
         now = time.monotonic()
         worker = self.worker = Worker(dispatch_id, start, now)
+        worker.managed = self.managed and argv[-2:] == ["--keep-open", "--json"]
+        if reuse:
+            if worker.handle != previous.confirmed_handle or worker.id == previous.id:
+                self.diagnostic(worker, "worker-start did not confirm the retained terminal under a new dispatch")
+                raise SystemExit(1)
+            worker.origin = previous.origin
+            worker.resource_id = previous.resource_id
+            worker.prior_owner = previous.id
         if now - began >= 60:
             print(f"[Worker health] {worker.id}: worker-start took {now - began:.0f}s.", flush=True)
         if self.dispatch.dispatch_id_from(response.stdout) != worker.id or worker.conflicting_receipt:
             self.diagnostic(worker, "worker-start returned conflicting dispatch or terminal identities")
             raise SystemExit(1)
         if successful(response) and start.get("state") in ("ready", "turn_not_observed"):
+            if reuse and not self.managed_handle(worker, self.show(worker)):
+                self.diagnostic(worker, "Orca did not prove the managed terminal changed owners")
+                raise SystemExit(1)
             return response
 
         entry = self.dispatch._active.get("entry")
@@ -138,20 +162,26 @@ class DispatchGuard:
         data = json_record(response.stdout)
         return record(data.get("result")), response.returncode == 0 and data.get("ok") is True
 
-    def show(self, worker):
-        show, ok = self.call("worker-show", worker, "--full", timeout=SHOW_TIMEOUT)
+    def show(self, worker, timeout=SHOW_TIMEOUT):
+        show, ok = self.call("worker-show", worker, "--full", timeout=timeout)
         return show if ok else {}
 
     def owned(self, worker, show):
         assignment = record(show.get("dispatch"))
         resource = record(show.get("terminalResource"))
+        prior = resource.get("priorOwnerDispatchIds")
         return (assignment.get("id") == worker.id and resource.get("ownershipState") == "owned"
-                and resource.get("originDispatchId") == resource.get("ownerDispatchId") == worker.id)
+                and resource.get("ownerDispatchId") == worker.id and resource.get("originDispatchId") == worker.origin
+                and (not worker.prior_owner or (isinstance(prior, list) and prior[-1:] == [worker.prior_owner]
+                                               and resource.get("id") == worker.resource_id)))
 
-    def kept(self, worker, show):
+    def kept(self, worker, show, managed=False):
         parts = (show, *(record(show.get(key)) for key in ("dispatch", "worker", "terminal", "terminalResource")))
-        return (worker.kept or any(part.get(key) for part in parts for key in KEEP_FLAGS)
-                or record(show.get("terminalResource")).get("retainedReason") is not None)
+        flags = PROTECTED_KEEP_FLAGS if managed else KEEP_FLAGS
+        flag_kept = worker.protected_keep if managed else worker.kept
+        allowed_reasons = (None, "user_requested") if managed else (None,)
+        return (flag_kept or any(part.get(key) for part in parts for key in flags)
+                or record(show.get("terminalResource")).get("retainedReason") not in allowed_reasons)
 
     def handle(self, worker, show):
         terminal = record(show.get("terminal"))
@@ -166,13 +196,71 @@ class DispatchGuard:
             return handle
         return ""
 
+    def managed_handle(self, worker, show):
+        resource = record(show.get("terminalResource"))
+        terminal = record(show.get("terminal"))
+        parts = (show, terminal, *(record(show.get(key)) for key in ("dispatch", "worker", "terminalResource")))
+        resource_id = resource.get("id")
+        if (worker.managed and not worker.protected_keep and worker.handle and self.owned(worker, show)
+                and isinstance(resource_id, str) and resource_id
+                and (not worker.resource_id or resource_id == worker.resource_id)
+                and terminal.get("worktreePath") == str(self.root)
+                and not any(part.get(key) for part in parts for key in PROTECTED_KEEP_FLAGS)
+                and (resource.get("releaseState"), resource.get("retainedReason")) in (
+                    ("not_requested", None), ("retained", "user_requested"))
+                and "retainedReason" in resource and not (show.get("autoReleaseAt") or resource.get("autoReleaseAt"))):
+            return self.handle(worker, show)
+        return ""
+
+    def settled_handle(self, worker, show):
+        status = record(show.get("dispatch")).get("status")
+        state = record(show.get("worker")).get("state")
+        observation = record(show.get("observation"))
+        resource = record(show.get("terminalResource"))
+        if ((status, state) in (("completed", "succeeded"), ("succeeded", "succeeded"), ("failed", "failed"))
+                and resource.get("releaseState") == "retained"
+                and observation.get("status") == "live" and observation.get("agentWait", True) is None):
+            return self.managed_handle(worker, show)
+        return ""
+
+    def confirm_reuse(self, handle):
+        worker = self.worker
+        if (worker is None or not worker.confirmed_handle or handle != worker.confirmed_handle
+                or self.settled_handle(worker, self.show(worker)) != handle):
+            raise SchedulerError("Refusing to reuse a terminal without the preceding dispatch's retained ownership")
+
+    def settle_trust_worker(self, dispatch_id, keep):
+        worker = self.worker
+        if not worker or dispatch_id != worker.id or not worker.managed:
+            raise SchedulerError("Trust but Verify could not identify the exact managed dispatch")
+        deadline = time.monotonic() + SETTLEMENT_TIMEOUT
+        while (remaining := deadline - time.monotonic()) > 0:
+            show = self.show(worker, timeout=min(SHOW_TIMEOUT, remaining))
+            handle = self.settled_handle(worker, show)
+            if handle:
+                if keep:
+                    worker.confirmed_handle = handle
+                    worker.resource_id = record(show["terminalResource"])["id"]
+                    return handle
+                if worker.confirmed_handle == handle and self.act(worker, "worker-release", handle):
+                    worker.confirmed_handle = ""
+                    return handle
+                break
+            if not keep or not self.managed_handle(worker, show):
+                break
+            time.sleep(max(0, min(0.5, deadline - time.monotonic())))
+        self.dispatch.ledger_outcome("settlement_unconfirmed")
+        self.diagnostic(worker, worker.issue or "could not confirm the managed worker settled safely")
+        raise SystemExit(1)
+
     def released(self, worker, show):
         resource = record(show.get("terminalResource"))
         process = record(show.get("worker"))
         handle = resource.get("terminalHandle")
         assigned = record(show.get("dispatch")).get("assigneeHandle")
-        return (self.owned(worker, show) and not self.kept(worker, show)
-                and record(show.get("dispatch")).get("status") in SETTLED + ("stopped",)
+        statuses = SETTLED + ("stopped", "completed") if worker.managed else SETTLED + ("stopped",)
+        return (self.owned(worker, show) and not self.kept(worker, show, managed=worker.managed)
+                and record(show.get("dispatch")).get("status") in statuses
                 and resource.get("releaseState") == "released" and "terminal" in show and show["terminal"] is None
                 and process.get("dispatchId", worker.id) == worker.id
                 and all(not known or known == handle for known in (worker.handle, assigned, process.get("agentTerminalHandle"))))
@@ -191,6 +279,14 @@ class DispatchGuard:
             worker.issue = "could not look up the worker"
         elif not self.owned(worker, show) or not handle:
             worker.issue = "Orca did not prove exact dispatch and terminal ownership"
+        elif worker.managed:
+            managed = self.managed_handle(worker, show)
+            if managed and status in SETTLED + ("completed",) and state in ("not_requested", "retained"):
+                worker.safe = self.act(worker, "worker-release", managed)
+            elif managed and status in ACTIVE:
+                worker.safe = self.act(worker, "worker-stop", managed)
+            else:
+                worker.issue = "managed worker settlement is unresolved"
         elif self.kept(worker, show):
             worker.issue = "the terminal is kept open or retained by Orca"
         elif status in ACTIVE and "retainedReason" not in resource:
@@ -353,9 +449,11 @@ def dispatch_hooks(dispatch, root, argv):
             dispatch.orca_record.run = original
         return
 
-    guard = DispatchGuard(dispatch, root)
+    managed = "--trust-verify" in argv
+    guard = DispatchGuard(dispatch, root, managed)
     acquire_lock = dispatch.acquire_worktree_lock
     on_signal = dispatch.on_signal
+    verify = dispatch.run_verification
 
     def register_and_lock(*args):
         registered_worktree(repo_root(root))
@@ -365,10 +463,22 @@ def dispatch_hooks(dispatch, root, argv):
         guard.interrupted = True
         on_signal(*args)
 
+    def verify_with_timeout_guard(*args):
+        passed, failure = verify(*args)
+        if not passed and re.fullmatch(r"\$ [^\n]+\nTimed out after [0-9.e+-]+ min\.", failure):
+            dispatch.ledger_outcome("verify_timeout")
+            print(f"[Dispatch] Verification did not complete:\n{failure}", file=sys.stderr)
+            raise SystemExit(1)
+        return passed, failure
+
     hooks = ((dispatch, "acquire_worktree_lock", register_and_lock), (dispatch.orca_record, "run", guard.run),
              (dispatch, "wait_for_worker", guard.wait_for_worker), (dispatch, "check_mail", guard.check_mail),
              (dispatch, "read_worker_output", guard.read_worker_output), (dispatch, "stop_worker", guard.stop_worker),
              (dispatch, "on_signal", stop_on_signal))
+    if hasattr(dispatch, "settle_trust_worker"):
+        hooks += ((dispatch, "settle_trust_worker", guard.settle_trust_worker),)
+    if managed:
+        hooks += ((dispatch, "run_verification", verify_with_timeout_guard),)
     originals = [(module, name, getattr(module, name)) for module, name, _ in hooks]
     try:
         for module, name, hook in hooks:

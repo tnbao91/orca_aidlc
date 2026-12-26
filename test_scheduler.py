@@ -42,6 +42,46 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(timeout, 15)
             self.assertEqual(start[8], "current")
 
+    def test_route_worker_start_gates_keep_open_and_terminal_reuse(self):
+        with tempfile.TemporaryDirectory(prefix="scheduler reuse ") as tmp:
+            root = Path(tmp).resolve() / "ticket"
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            from scheduler_core import SchedulerError, route_worker_start
+
+            seen = []
+            keep = ["orca", "orchestration", "worker-start", "--spec", "Spec", "--task-title", "implement T-01",
+                    "--worktree", "current", "--agent", "test", "--model", "test", "--keep-open", "--json"]
+            reuse = ["orca", "orchestration", "worker-start", "--spec", "Spec", "--task-title", "implement T-01",
+                     "--terminal", "term_kept", "--keep-open", "--json"]
+            with patch("pathlib.Path.cwd", return_value=root):
+                legacy = route_worker_start(lambda argv, timeout=None: seen.append(argv), root)
+                for bad in (keep, reuse):
+                    with self.assertRaises(SchedulerError):
+                        legacy(bad)
+                confirmed = []
+                managed = route_worker_start(lambda argv, timeout=None: seen.append(argv), root, confirmed.append)
+                managed(reuse)
+                with self.assertRaises(SchedulerError):
+                    managed([*reuse[:-2], "--worktree", "current", "--keep-open", "--json"])
+            self.assertEqual(confirmed, ["term_kept"])
+            self.assertEqual(len(seen), 1)
+            self.assertIn("git rev-parse --show-toplevel", seen[0][4])
+
+    def test_stop_reused_managed_worker_confirms_release_with_retained_reason(self):
+        from worker_guard import DispatchGuard, Worker
+        guard = DispatchGuard(unittest.mock.Mock(), Path("/repo"), managed=True)
+        worker = guard.worker = Worker("ctx_new", {"terminal": "term", "keepOpen": True}, 0)
+        worker.managed, worker.origin, worker.prior_owner, worker.resource_id = True, "ctx_old", "ctx_old", "resource"
+        resource = dict(id="resource", ownershipState="owned", ownerDispatchId=worker.id, originDispatchId="ctx_old",
+                        priorOwnerDispatchIds=["ctx_old"], terminalHandle="term", retainedReason="user_requested")
+        active = dict(dispatch=dict(id=worker.id, status="running", assigneeHandle="term"),
+                      worker=dict(dispatchId=worker.id, agentTerminalHandle="term"), observation=dict(exactWorker=True),
+                      terminal=dict(handle="term", worktreePath="/repo"), terminalResource=dict(resource, releaseState="retained"))
+        released = dict(active, terminal=None, dispatch=dict(active["dispatch"], status="stopped"),
+                        terminalResource=dict(resource, releaseState="released"))
+        guard.call = unittest.mock.Mock(side_effect=[(active, True), ({}, False), (released, True)])
+        self.assertTrue(guard.stop_worker(worker.id))
+        guard.call.assert_any_call("worker-stop", worker, timeout=120)
 
 
 SCRIPTS = Path(__file__).resolve().parent / ".agents/scripts"
@@ -129,11 +169,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 env = Path(os.environ["SCHEDULER_FIXTURE"])
 repo = env / "batch"
 root = Path.cwd()
 command = sys.argv[1:]
+
+def reply(result):
+    print(json.dumps({"ok": True, "result": result}))
+
 if command[:2] == ["worktree", "list"]:
     if (env / "hide-worktrees").exists():
         paths = [str(repo)]
@@ -143,13 +188,89 @@ if command[:2] == ["worktree", "list"]:
     print(json.dumps({"ok": True, "result": {"worktrees": [{"path": p, "hostId": "local"} for p in paths]}}))
 elif command[:2] == ["orchestration", "worker-start"]:
     role, ticket = command[command.index("--task-title") + 1].split()
-    selector = command[command.index("--worktree") + 1]
-    target = repo if selector == "current" else Path(selector.removeprefix("path:"))
+    ticket = ticket.rsplit("_", 1)[-1]
     prompt = command[command.index("--spec") + 1]
-    if target != root or "git rev-parse --show-toplevel" not in prompt or repr(str(root)) not in prompt:
+    reuse = "--terminal" in command
+    if not reuse:
+        assert command[command.index("--worktree") + 1] == f"path:{root}"
+    if "git rev-parse --show-toplevel" not in prompt or repr(str(root)) not in prompt:
         sys.exit("Worker routed outside its ticket checkout or missing root check")
     with (env / "events").open("a") as logfile:
         logfile.write(f"start {ticket} {role}\\n")
+    if "--keep-open" in command:
+        prior_file = env / f"{ticket}-worker.json"
+        prior = json.loads(prior_file.read_text()) if prior_file.exists() else {}
+        count = prior.get("count", 0) + 1
+        if reuse:
+            assert command[command.index("--terminal") + 1] == prior["handle"]
+            assert not prior["released"]
+        worker = f"ctx_{ticket}_{count}"
+        origin = prior["origin"] if reuse else worker
+        handle = prior["handle"] if reuse else f"term_{ticket}_{count}"
+        effort = prior["effort"] if reuse else command[command.index("--effort") + 1]
+        prior_file.write_text(json.dumps(dict(count=count, worker=worker, origin=origin, handle=handle,
+                                             prior=[prior["worker"]] if reuse else [], effort=effort,
+                                             released=False)))
+        config = json.loads((env / "settings.json").read_text())[ticket]
+        with (env / "events").open("a") as logfile:
+            logfile.write(f"assignment {ticket} {count} {effort} {'reuse' if reuse else 'fresh'}\\n")
+        if count == 1 and config.get("start_quota"):
+            reply(dict(dispatchId=worker, state="failed", terminal=handle, failureKind="usageLimitReached"))
+            sys.exit(1)
+        if count == 3 and config.get("latch"):
+            deadline = time.monotonic() + 8
+            while not (env / config["latch"]).exists():
+                if time.monotonic() >= deadline:
+                    sys.exit("Test did not release second-assignment launch")
+                time.sleep(0.025)
+        Path(config["file"]).write_text(f"attempt {count}\\n")
+        handoff = next(Path(".agents").glob(f"handoff_*_{ticket}.md"))
+        if config["visual"]:
+            evidence = handoff.with_name(handoff.name.replace("handoff_", "evidence_")).with_suffix("")
+            evidence.mkdir(exist_ok=True)
+            (evidence / "screenshot.png").write_bytes(b"fixture")
+            (evidence / "video.webm").write_bytes(b"fixture")
+        verdict = "FAILED" if count <= config.get("failures", 0) else "COMPLETE"
+        with handoff.open("a") as report:
+            report.write(f"\\n## IMPLEMENTATION REPORT\\nIMPLEMENTATION {verdict}\\n")
+        reply(dict(dispatchId=worker, state="ready", terminal=handle))
+elif command[:2] in (["orchestration", "worker-show"], ["orchestration", "worker-release"]):
+    worker = command[command.index("--dispatch") + 1]
+    ticket = worker.split("_")[1]
+    path = env / f"{ticket}-worker.json"
+    details = json.loads(path.read_text())
+    config = json.loads((env / "settings.json").read_text())[ticket]
+    assert worker == details["worker"]
+    handle = details["handle"]
+    if command[1] == "worker-release":
+        with (env / "events").open("a") as logfile:
+            logfile.write(f"release {worker}\\n")
+        if config.get("unsafe") == "pending_release":
+            reply(dict(dispatchId=worker, state="release_pending"))
+        else:
+            details["released"] = True
+            path.write_text(json.dumps(details))
+            reply(dict(dispatchId=worker, state="released"))
+    else:
+        resource = dict(id="wtr_" + details["origin"], ownershipState="owned",
+                        ownerDispatchId=worker, originDispatchId=details["origin"],
+                        priorOwnerDispatchIds=details["prior"], terminalHandle=handle,
+                        releaseState="retained", retainedReason="user_requested")
+        terminal = dict(handle=handle, worktreePath=str(root))
+        if config.get("unsafe") == "manual":
+            terminal["userKeptOpen"] = True
+        if config.get("unsafe") == "wrong_root":
+            terminal["worktreePath"] = str(repo)
+        if config.get("unsafe") == "wrong_origin" and details["prior"]:
+            resource["originDispatchId"] = "ctx_unrelated"
+        report_seen = env / f"{ticket}-settlement-polled"
+        waiting = config.get("delayed_settlement") and "--full" in command and not report_seen.exists()
+        if waiting:
+            report_seen.touch()
+        reply(dict(dispatch=dict(id=worker, status="dispatched" if waiting else "completed", assigneeHandle=handle),
+                   terminal=terminal, observation=dict(status="live", exactWorker=True, agentWait=None),
+                   worker=dict(dispatchId=worker, state="ready" if waiting else "succeeded", agentTerminalHandle=handle),
+                   terminalResource=resource))
 else:
     sys.exit("Unrecognized Orca command")
 """
@@ -159,12 +280,20 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 env = Path(os.environ["SCHEDULER_FIXTURE"])
 tickets = {item["id"]: item for item in json.loads(Path("docs/BOARD.json").read_text())["tickets"]}
 ticket = sys.argv[1]
 if tickets[ticket]["status"] != "DONE":
-    sys.exit("Verification did not see the combined staged board")
+    config = json.loads((env / "settings.json").read_text())[ticket]
+    if Path.cwd().name != ticket or not config.get("trust"):
+        sys.exit("Verification did not see the combined staged board")
+    if config.get("verify_timeout"):
+        time.sleep(5)
+    with (env / "events").open("a") as logfile:
+        logfile.write(f"verified {ticket}\\n")
+    sys.exit(0)
 with (env / "events").open("a") as logfile:
     logfile.write(f"combined {ticket}\\n")
 if Path("one.txt").exists() and Path("two.txt").exists() and (env / "fail-combined").exists():
@@ -207,7 +336,16 @@ class BatchTest(unittest.TestCase):
         self.write("docs/ARCHITECTURE.md", "Version: v1.1\n")
         self.write("verify_fixture.py", FIXTURE_VERIFY)
         self.journal = self.root / ".git/aidlc-scheduler" / self.session
-        self.runner = [sys.executable, str(self.root / "scheduler.py"), "--session", self.session]
+        self.runner = [sys.executable, str(self.root / "scheduler.py"), "--session", self.session, "--legacy-workflow"]
+
+    def use_trust(self):
+        self.runner.pop()
+        scripts = self.root / ".agents/scripts"
+        (scripts / "dispatch_real.py").replace(scripts / "dispatch.py")
+        routing = json.loads((SCRIPTS.parent / "routing.json").read_text())
+        routing.update(orca_usage=False, record_runs=False, catalog=[{"agent": "sol", "provider": "openai", "tier": 2}])
+        self.write(".agents/routing.json", json.dumps(routing))
+        self.write(".orca/config.json", (SCRIPTS.parents[1] / ".orca/config.json").read_text())
 
     def executable(self, name, source):
         target = self.bin / name
@@ -230,7 +368,7 @@ class BatchTest(unittest.TestCase):
                              "prd_version": "v1.1", "arch_version": "v1.1", "visual_review": visual_review})
         self.config[ticket] = {"file": file, "visual": visual, **behavior}
         self.write(f".agents/handoff_{self.session}_{ticket}.md",
-                   f"# {ticket}\nVISUAL_REVIEW: {visual_review}\n\n## Allowed Files\n"
+                   f"# {ticket}\nCOMPLEXITY: HIGH\nVISUAL_REVIEW: {visual_review}\n\n## Allowed Files\n"
                    f"- {chr(96)}{scope or file}{chr(96)}\n\n## Tests\n"
                    f"VERIFY_CMD: python3 verify_fixture.py {ticket}\n")
         return ticket
@@ -260,6 +398,127 @@ class BatchTest(unittest.TestCase):
 
     def statuses(self):
         return {item["id"]: item["status"] for item in json.loads((self.root / "docs/BOARD.json").read_text())["tickets"]}
+
+    def test_default_trust_qualifies_verified_tree_and_waits_for_visual_approval(self):
+        self.use_trust()
+        ticket = self.add_ticket(1, "file.txt", trust=True, visual=True, delayed_settlement=True)
+        self.commit()
+        output = self.schedule(code=1)
+        self.assertIn("PENDING_USER_REVIEW", output)
+        self.assertEqual(self.events(), ["start T-01 implement", "assignment T-01 1 high fresh",
+                                        "verified T-01", "release ctx_T-01_1"])
+        record = json.loads((self.journal / "state.json").read_text())["tickets"][ticket]
+        self.assertEqual(record["phase"], "approved_gate")
+        self.assertEqual(record["verified_tree"], record["audit_tree"])
+        self.assertTrue(record["state_digest"])
+        self.schedule("--resume", "--approve-visual", ticket)
+        self.assertEqual(self.statuses()[ticket], "DONE")
+        self.assertEqual(self.events()[-1], "combined T-01")
+
+    def test_recovered_trust_receipt_rejects_edits_after_verification(self):
+        self.use_trust()
+        ticket = self.add_ticket(1, "file.txt", trust=True, visual=True)
+        self.commit()
+        self.schedule(code=1)
+        checkpoint = self.journal / "state.json"
+        state = json.loads(checkpoint.read_text())
+        state["tickets"][ticket]["phase"] = "running"
+        checkpoint.write_text(json.dumps(state))
+        (self.journal / "worktrees" / ticket / "file.txt").write_text("unverified edit\n")
+        self.assertIn("changed after implementation verification", self.schedule("--resume", code=1))
+        self.assertEqual(self.statuses()[ticket], "PENDING")
+        self.assertEqual(self.events().count("start T-01 implement"), 1)
+
+    def test_explicit_second_assignment_rejects_selection_then_blocks_without_a_third(self):
+        self.use_trust()
+        first = self.add_ticket(1, "file.txt", trust=True, failures=4)
+        second = self.add_ticket(2, "other.txt", trust=True)
+        self.commit()
+        output = self.schedule(code=1)
+        self.assertIn("exit 10", output)
+        paused = json.loads((self.journal / "state.json").read_text())["tickets"][first]
+        self.assertEqual((paused.get("refresh"), paused.get("reset")), (False, False))
+        self.assertEqual(self.statuses()[second], "DONE")
+        self.assertIn("use --next-assignment", self.schedule("--resume", "--retry", first, code=1))
+        rejected = self.schedule("--resume", "--next-assignment", first, "--agent", "luna", "--effort", "xhigh", code=1)
+        self.assertIn("did not open", rejected)
+        self.schedule("--resume", code=1)
+        self.assertIn("BLOCKED", self.schedule("--resume", "--next-assignment", first, "--effort", "xhigh", code=1))
+        self.assertIn("BLOCKED", self.schedule("--resume", "--retry", first, "--reset", first, code=1))
+        self.assertIn("not awaiting", self.schedule("--resume", "--next-assignment", first, "--effort", "max", code=1))
+        self.assertEqual([event for event in self.events() if event.startswith("assignment T-01")],
+                         ["assignment T-01 1 high fresh", "assignment T-01 2 high reuse",
+                          "assignment T-01 3 xhigh fresh", "assignment T-01 4 xhigh reuse"])
+        handoff = self.journal / "worktrees" / first / ".agents" / f"handoff_{self.session}_{first}.md"
+        self.assertEqual(handoff.read_text().count("## ASSIGNMENT FAILURE REPORT"), 2)
+
+    def test_second_assignment_recovers_original_receipt_after_coordinator_restart(self):
+        self.use_trust()
+        ticket = self.add_ticket(1, "file.txt", trust=True, failures=2, latch="release-second")
+        self.commit()
+        self.schedule(code=1)
+        process = subprocess.Popen([*self.runner, "--resume", "--next-assignment", ticket, "--effort", "xhigh"],
+                                   cwd=self.root, env=self.env, stdout=subprocess.DEVNULL)
+        try:
+            self.wait_for(lambda: "assignment T-01 3 xhigh fresh" in self.events())
+        finally:
+            process.kill()
+            process.wait(timeout=5)
+            (self.temp / "release-second").touch()
+        self.wait_for(lambda: len(list((self.journal / "logs").glob("*.json"))) == 2)
+        self.schedule("--resume")
+        self.assertEqual(self.statuses()[ticket], "DONE")
+        self.assertEqual(self.events().count("start T-01 implement"), 3)
+
+    def test_unsafe_trust_terminal_cannot_be_released_or_counted_as_quality_failure(self):
+        self.use_trust()
+        ticket = self.add_ticket(1, "file.txt", trust=True, unsafe="manual", failures=2)
+        self.commit()
+        self.assertIn("exit 1:", self.schedule(code=1))
+        self.assertEqual(self.events(), ["start T-01 implement", "assignment T-01 1 high fresh"])
+        frozen = json.loads((self.root / ".git/aidlc-state" / f"{self.session}_{ticket}.json").read_text())
+        self.assertEqual(frozen["trust_assignment"]["failures"], [])
+
+    def test_verification_timeout_releases_worker_without_counting_quality_failure(self):
+        self.use_trust()
+        routing = self.root / ".agents/routing.json"
+        settings = json.loads(routing.read_text())
+        settings["verify_timeout_minutes"] = 0.02
+        routing.write_text(json.dumps(settings))
+        ticket = self.add_ticket(1, "file.txt", trust=True, verify_timeout=True)
+        self.commit()
+        self.assertIn("exit 1:", self.schedule(code=1))
+        self.assertEqual(self.events(), ["start T-01 implement", "assignment T-01 1 high fresh", "release ctx_T-01_1"])
+        frozen = json.loads((self.root / ".git/aidlc-state" / f"{self.session}_{ticket}.json").read_text())
+        self.assertEqual(frozen["trust_assignment"]["failures"], [])
+        self.assertNotIn("session", frozen["trust_assignment"])
+
+    def test_reuse_requires_the_proven_origin_and_unconfirmed_release_never_publishes(self):
+        self.use_trust()
+        for number, (unsafe, failures) in enumerate((("wrong_origin", 1), ("pending_release", 0), ("wrong_root", 0)), 1):
+            self.add_ticket(number, f"file-{number}.txt", trust=True, unsafe=unsafe, failures=failures)
+        self.commit()
+        output = self.schedule(code=1)
+        for ticket in self.config:
+            with self.subTest(ticket=ticket):
+                self.assertIn(f"{ticket} exit 1:", output)
+                self.assertEqual(self.statuses()[ticket], "PENDING")
+        self.assertEqual([event for event in self.events() if event.startswith("release ")], ["release ctx_T-02_1"])
+
+    def test_trust_quota_fallback_releases_owned_worker_without_quality_failure(self):
+        self.use_trust()
+        routing = self.root / ".agents/routing.json"
+        settings = json.loads(routing.read_text())
+        settings["catalog"] = [{"agent": "opus", "provider": "anthropic", "tier": 2},
+                               {"agent": "sol", "provider": "openai", "tier": 2}]
+        routing.write_text(json.dumps(settings))
+        ticket = self.add_ticket(1, "file.txt", trust=True, start_quota=True)
+        self.commit()
+        self.schedule()
+        self.assertEqual(self.statuses()[ticket], "DONE")
+        self.assertEqual([event for event in self.events() if event.startswith(("assignment ", "release "))],
+                         ["assignment T-01 1 high fresh", "release ctx_T-01_1",
+                          "assignment T-01 2 high fresh", "release ctx_T-01_2"])
 
     def test_parallel_jobs_dependencies_overlap_and_binary_diff(self):
         self.add_ticket(1, "src/a/a.txt", scope="src/a/**", barrier="T-02")
@@ -396,6 +655,11 @@ class BatchTest(unittest.TestCase):
         finally:
             proc.kill()
             proc.wait(timeout=5)
+        checkpoint = self.journal / "state.json"
+        legacy = json.loads(checkpoint.read_text())
+        legacy.pop("workflow")
+        checkpoint.write_text(json.dumps(legacy))
+        self.runner.remove("--legacy-workflow")
         try:
             self.assertIn("Uncertain dispatch", self.schedule("--resume", code=1))
         finally:

@@ -5,7 +5,6 @@ RENDER: CANVAS2D
 NETWORKS: applovin,unity,liftoff,meta,moloco,mintegral,google,tiktok
 OPTIONAL: endcard
 COMPLEXITY: MEDIUM
-RISK: LOW
 VISUAL_REVIEW: REQUIRED
 MAX_NET_LINES: ~400
 

@@ -27,6 +27,7 @@ STOP_REASONS = {
     7: "STATE TAMPER; investigate manually without retry, reset or cleanup",
     8: "spec review required; update the child handoff from the review",
     9: "credentials failed; fix the provider and clear its dispatch cooldown",
+    10: "first assignment paused; use --resume --next-assignment with --agent and/or --effort",
 }
 
 
@@ -45,7 +46,8 @@ class Scheduler:
         self.board, self.tickets = read_board(root)
         self.running = {}
         self.state = {"format": 1, "root": str(root), "branch": self.branch,
-                      "head": head_at(root), "tickets": {}}
+                      "head": head_at(root), "tickets": {},
+                      "workflow": "legacy" if args.legacy_workflow else "trust"}
         self.entries = self.state["tickets"]
 
     def save(self):
@@ -58,8 +60,11 @@ class Scheduler:
             saved = read_json(self.journal)
             for key in ("format", "root", "branch"):
                 require(saved.get(key) == self.state[key], f"Checkpoint {key} does not match this batch")
+            require(saved.get("workflow", "legacy") in ("legacy", "trust"), "Unknown checkpoint workflow")
             self.state = saved
             self.entries = saved["tickets"]
+            require(not self.args.legacy_workflow or not self.trust,
+                    "Cannot switch a Trust but Verify checkpoint to legacy roles")
             require(self.entries.keys() <= self.tickets.keys(),
                     "Checkpoint tickets are missing from the board")
         else:
@@ -70,6 +75,10 @@ class Scheduler:
         require(head_at(self.root) in allowed_heads,
                 f"Batch HEAD moved outside the scheduler. Inspect {self.journal} before proceeding.")
         self.plans = self.pending_plans()
+
+    @property
+    def trust(self):
+        return self.state.get("workflow") == "trust"
 
     def pending_plans(self):
         result = {}
@@ -171,7 +180,7 @@ class Scheduler:
                     f"Ticket handoff differs from its source at {handoff}")
         else:
             atomic_write(handoff, source.read_bytes())
-        self.change(record, "review")
+        self.change(record, "implement" if self.trust else "review")
 
     def change(self, record, phase, **values):
         record.update(phase=phase, **values)
@@ -198,6 +207,12 @@ class Scheduler:
             require(current == record["verified_tree"], f"{ticket} changed after implementation verification")
             record["audit_tree"] = current
         if role == "implement":
+            if self.trust:
+                flags.append("--trust-verify")
+                if selection := record.get("next_assignment"):
+                    flags.append("--next-assignment")
+                    for key, value in selection.items():
+                        flags.extend((f"--{key}", value))
             if record.get("refresh"):
                 flags.append("--refresh-spec")
             if record.get("reset"):
@@ -218,13 +233,21 @@ class Scheduler:
         require(receipt.is_file(),
                 f"Uncertain {record['role']} for {ticket}. Inspect {receipt.with_suffix('.log')} and Orca. "
                 "The scheduler will not start a replacement.")
-        code = read_json(receipt).get("code")
+        result = read_json(receipt)
+        code = result.get("code")
         require(type(code) is int and (process_code is None or process_code == code),
                 f"Invalid dispatch exit receipt: {receipt}")
         role = record["role"]
-        if role == "implement" and code in {0, 3, 6}:
+        if code != 7 and self.trust and record.get("next_assignment"):
+            frozen = aidlc_state.load_state(self.handoff(ticket)) or {}
+            if frozen.get("trust_assignment", {}).get("number") == 2:
+                record.pop("next_assignment")
+        if role == "implement" and code in {0, 3, 6, 10}:
             record.update(refresh=False, reset=False)
         if code == 0:
+            if self.trust:
+                self.qualify_trust(ticket, record, result)
+                return
             if role == "implement":
                 root = self.checkout(ticket, record)
                 record["verified_tree"] = snapshot(root, self.location)
@@ -236,15 +259,33 @@ class Scheduler:
                 record["state_digest"] = aidlc_state.state_digest(self.handoff(ticket))
                 require(record["state_digest"], f"{ticket} lost its frozen dispatch state")
             self.change(record, {"review": "implement", "implement": "audit", "audit": "approved_gate"}[role])
-        elif (role, code) in {("implement", 3), ("audit", 5)}:
+        elif not self.trust and (role, code) in {("implement", 3), ("audit", 5)}:
             failures = record["failures"] + 1
             require(failures < aidlc_state.MAX_FAILURES, f"{ticket} dispatch exceeded its failure limit without exit 6")
             self.change(record, "implement", failures=failures)
         else:
             message = STOP_REASONS.get(code, "unexpected dispatch exit; inspect the role log")
+            if self.trust and code == 6:
+                message = "BLOCKED after the second assignment; inspect the retained worktree and failure report"
+            elif self.trust and code == 8:
+                message = "deterministic spec validation failed; update the handoff before retrying"
+            elif record.get("next_assignment") and code != 7:
+                message = "second assignment did not open; inspect the role log and submit a selection again"
             self.change(record, "tamper" if code == 7 else "stopped", code=code, reason=message)
             print(f"{ticket} exit {code}: {message}. Log {receipt.with_suffix('.log')}", flush=True)
             require(code != 7, f"{ticket}: {message}")
+
+    def qualify_trust(self, ticket, record, result):
+        root = self.checkout(ticket, record)
+        tree, index, digest = (result.get(key) for key in ("tree", "index", "state_digest"))
+        require(tree and index and digest, f"{ticket} implementation receipt lacks verification evidence")
+        require(aidlc_state.state_digest(self.handoff(ticket)) == digest,
+                f"{ticket} frozen dispatch state changed after implementation verification")
+        if snapshot(root, self.location) != tree or git_text(root, "write-tree") != index:
+            self.change(record, "stopped", code=1, reason="checkout changed after implementation verification")
+            return
+        self.change(record, "approved_gate", verified_tree=tree, audit_tree=tree,
+                    audited_index=index, state_digest=digest)
 
     def approved(self, ticket, record, announce=False):
         handoff = self.handoff(ticket)
@@ -293,17 +334,36 @@ class Scheduler:
             require(record.get("phase") == "approved_gate" and record["scope"]["visual"]
                     and not record.get("visual_approved"), f"{ticket} is not awaiting visual approval")
         retry = self.args.retry
+        assignment = self.args.next_assignment
+        if assignment:
+            record = self.entries.get(assignment, {})
+            require(self.trust and record.get("phase") == "stopped" and record["code"] != 6,
+                    f"{assignment} is not awaiting a second assignment")
+            frozen = aidlc_state.load_state(self.handoff(assignment)) or {}
+            current = frozen.get("trust_assignment", {})
+            require(frozen.get("status") == "ASSIGNMENT_PAUSED" and current.get("number") == 1
+                    and not (current.get("session") or current.get("start_pending")),
+                    f"{assignment} has no confirmed first-assignment pause")
+            selection = {key: getattr(self.args, key) for key in ("agent", "effort") if getattr(self.args, key)}
+            self.change(record, "implement", next_assignment=selection)
         if retry:
             record = self.entries.get(retry, {})
             phase = record.get("phase")
             require(phase in {"stopped", "integration_failed", "cleanup_failed"}, f"{retry} cannot be retried")
             blocked = phase == "stopped" and record["code"] == 6
+            if self.trust and phase == "stopped":
+                frozen = aidlc_state.load_state(self.handoff(retry)) or {}
+                require(not blocked and frozen.get("status") != "BLOCKED",
+                        f"{retry} is BLOCKED after the second assignment")
+                require(frozen.get("status") != "ASSIGNMENT_PAUSED" and record["code"] != 10
+                        and not record.get("next_assignment"),
+                        f"{retry}: use --next-assignment to select the second assignment")
             require(bool(self.args.reset) == blocked, f"{retry}: --reset is required only after exit 6")
             if phase == "stopped":
                 role = record["role"]
                 refresh = record.get("refresh", False)
                 if record["code"] == 8:
-                    role = "review"
+                    role = "implement" if self.trust else "review"
                     frozen = aidlc_state.load_state(self.handoff(retry))
                     refresh = frozen is not None
                 if blocked:
@@ -513,14 +573,25 @@ def arguments():
     parser.add_argument("--approve-visual", metavar="ID")
     parser.add_argument("--retry", metavar="ID")
     parser.add_argument("--reset", metavar="ID")
+    parser.add_argument("--legacy-workflow", action="store_true", help="Use review, implement and audit for a new batch")
+    parser.add_argument("--next-assignment", metavar="ID", help="Open a paused ticket's second assignment")
+    parser.add_argument("--agent", help="Agent for --next-assignment")
+    parser.add_argument("--effort", help="Effort for --next-assignment")
     args = parser.parse_args()
     if not SESSION_ID.fullmatch(args.session) or args.jobs <= 0:
         parser.error("provide a valid s_XXXXXX session and positive --jobs")
-    decisions = [value for value in (args.approve_visual, args.retry, args.reset) if value is not None]
+    decisions = [value for value in (args.approve_visual, args.retry, args.reset, args.next_assignment)
+                 if value is not None]
     if decisions and (not args.resume or args.dry_run or not all(TICKET_ID.fullmatch(value) for value in decisions)):
         parser.error("decisions require --resume with valid ticket IDs")
     if args.reset and args.reset != args.retry:
         parser.error("--reset ID must accompany --retry for the same ID")
+    if any(value is not None and (not value.strip() or value.startswith("-")) for value in (args.agent, args.effort)):
+        parser.error("--agent and --effort must be non-empty values")
+    if bool(args.next_assignment) != bool(args.agent or args.effort):
+        parser.error("--next-assignment requires --agent and/or --effort, which apply only to that decision")
+    if args.next_assignment and (args.retry or args.legacy_workflow):
+        parser.error("--next-assignment cannot be combined with --retry or --legacy-workflow")
     return args
 
 

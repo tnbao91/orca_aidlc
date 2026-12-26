@@ -1,5 +1,5 @@
 # PRODUCT / GAME REQUIREMENTS DOCUMENT (PRD / GDD)
-- **Version:** `v1.4`
+- **Version:** `v1.5`
 - **Status:** `DRAFT`
 
 ## 1. Overview & Core Objectives
@@ -24,3 +24,8 @@ Replace Usage with a dedicated Model Ledger tab. Preserve Board cooldowns. Compa
 
 ## Worker lifecycle
 Check worker health after 60 seconds. Keep healthy workers active and confirm failed worker cleanup before switching providers.
+
+## Trust but Verify
+Start a new ticket with deterministic handoff validation. One agent per assignment implements, reviews its own diff against the acceptance criteria, runs relevant tests and reports the outcome. Dispatch runs the required gate and frozen verification commands. Before publishing a ticket, the scheduler verifies the combined result on the latest batch revision and respects existing visual and proposal approvals.
+
+Route the initial assignment by complexity. After the first counted failure, give the same agent its feedback for one retry in the same session with the same model and effort. After two counted failures in an assignment, retain the report and working changes, stop the worker and pause. After the first pause, the Lead may explicitly open a second assignment at a higher supported effort or with a stronger model. A different top-tier model is also an option when the first assignment already used the strongest tier. After two failures in the second assignment, wait for user intervention. Distinguish a worker-declared failure and gate or verification failure from setup, quota, credentials and integration errors. Keep risk visible on the Board.

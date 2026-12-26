@@ -1,5 +1,5 @@
 # SYSTEM ARCHITECTURE
-- **Version:** `v1.4`
+- **Version:** `v1.5`
 
 ## 1. Tech Stack & Approved Dependencies
 - **Language / Framework:** [e.g., TypeScript strict, React / Next.js / Phaser]
@@ -22,6 +22,7 @@ Encode runtime boundaries directly into file names so both agents and linters en
 
 ## 4. Learned Rules (Steering Memory)
 - [Keep concise and prune obsolete entries. Prefer encoding rules into linter/typechecks rather than growing markdown prose.]
+- When a ticket changes failure handling or recovery behavior, `VERIFY_CMD` must run a regression test for that path.
 
 ## Template scheduler
 Use Python 3.10+ standard library, validated BOARD dependencies and isolated Git worktrees. Preserve dispatch locks and all approvals. Only the coordinator writes batch status. Persist recovery data under Git common dir. Retain context naming and URL comment rules.
@@ -35,3 +36,8 @@ Use deduplicated local dispatch records and exact worker attribution for optiona
 
 ## Worker lifecycle
 Verify Orca dispatch and terminal ownership before stopping or releasing a worker. Reuse existing dispatch decisions, locks, cooldowns and audit gates.
+
+## Trust but Verify
+Reuse deterministic spec lint, frozen handoff state, the hard gate and dispatch verification. Capture the exact verified tree and state before approving or integrating it. Preserve visual evidence, proposal decisions, per-worktree locks, serialized publication and combined verification. New handoffs use complexity for routing and keep risk on the Board. Existing frozen handoffs and scheduler checkpoints require compatible handling.
+
+Persist the assignment number, counted outcomes, selected model and effort, owned worker identity and decision needed across interruptions. Advance only from a confirmed outcome. Retry in the same agent session after verifying its ownership. When the session cannot be confirmed, retain the changes and report the interruption. Require an explicit Lead decision before opening the second assignment. Preserve the failure report, diff and logs for user intervention after exhaustion. Keep infrastructure failures out of the counted attempt budget.

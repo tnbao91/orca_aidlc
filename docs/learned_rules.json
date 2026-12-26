@@ -1,6 +1,13 @@
 {
   "decisions": [
     {
+      "kind": "audit:missing-test",
+      "decision": "added",
+      "where": "docs/ARCHITECTURE.md",
+      "note": "",
+      "at": "2026-12-26"
+    },
+    {
       "kind": "review:vague-step",
       "decision": "added",
       "where": "docs/ARCHITECTURE.md",
