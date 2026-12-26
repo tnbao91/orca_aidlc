@@ -42,7 +42,7 @@ class TrustVerification(unittest.TestCase):
         dispatch.enforce_trust_selection(assignment, "terra", "high", 3)
         dispatch.enforce_trust_selection(assignment, "opus", "high", 2)
 
-    def test_paused_assignment_requires_explict_valid_escalation(self):
+    def test_paused_assignment_requires_explicit_valid_escalation(self):
         state = {"status": "ASSIGNMENT_PAUSED", "failures": 2, "spec": "", "trust_assignment": {
             "number": 1, "failures": ["implementation", "verify"], "selection": ["terra", "medium", 3],
         }}

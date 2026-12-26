@@ -841,7 +841,9 @@ def run_with_fallback(
             enforce_trust_selection(assignment, agent, effort, tier)
         same_provider = bool(prev.get("provider")) and provider == prev.get("provider")
         same_model = bool(prev.get("agent")) and agent in same_model_agents(prev["agent"])
-        if same_model:
+        if resume_terminal:
+            print(f"[Dispatch] Returning feedback to the existing '{agent}' session.", file=sys.stderr)
+        elif same_model:
             print(f"[Dispatch] WARNING: the retry '{agent}' is the model that just failed, as chosen explicitly.", file=sys.stderr)
         elif same_provider:
             who = {"audit": "auditor", "review": "reviewer"}.get(role, "retry")
@@ -1405,6 +1407,8 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         if next_assignment:
             previous = assignment["selection"]
             agent = agent or previous[0]
+            if agent in same_model_agents(previous[0]) and not effort:
+                sys.exit("Specify a higher effort to reuse the same model for the second assignment.")
             _, _, _, levels = resolve_launch(agent)
             requested = effort or parse_spec_tag(state["spec"], "IMPLEMENT_EFFORT", "") or "high"
             resolved = fit_effort(agent, requested.lower(), levels, bool(effort))
@@ -1431,7 +1435,9 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         print("[Dispatch] Failure count and BLOCKED status reset.")
     save_state(handoff_path, state)
     if state.get("status") == "BLOCKED":
-        print(f"[Dispatch] BLOCKED after {state['failures']} failed attempts. Ask the user, then re-run with --reset.", file=sys.stderr)
+        recovery = "Both assignments are exhausted. Keep the reports and wait for user intervention." if trust_verify else (
+            "Ask the user, then re-run with --reset.")
+        print(f"[Dispatch] BLOCKED after {state['failures']} failed attempts. {recovery}", file=sys.stderr)
         sys.exit(6)
     return state
 
