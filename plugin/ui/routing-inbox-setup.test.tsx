@@ -116,9 +116,26 @@ describe('RoutingTab', () => {
       />
     ))
 
+    await panel.toggle({ type: 'Collapsible', label: 'Remove Model' })
     await panel.press({ type: 'Button', text: 'Remove from Catalog' })
     assert.deepEqual(drafts[0].catalog.map((c) => c.agent), ['claude'])
     assert.equal('gemini' in configs[0].agents, false)
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.errors, [])
+    await panel.unmount()
+  })
+
+  test('shows unsaved changes and discards routing and config drafts', async () => {
+    const routing = makeRoutingData()
+    const snapshot = makeRoutingSnapshot(routing)
+    const changed = { ...routing, auth_watch: false }
+    const drafts: RoutingData[] = []
+    const configs: NonNullable<RoutingSnapshot['config']>[] = []
+    const panel = await mount(() => <RoutingTab snapshot={snapshot} draft={changed} configDraft={snapshot.config} loading={false} saving={false} saveMessage={null} onChangeDraft={(value) => drafts.push(value)} onChangeConfigDraft={(value) => configs.push(value)} onSave={() => {}} onReload={() => {}} />)
+    assert.ok(panel.find({ type: 'Callout', label: 'Unsaved routing changes' }))
+    await panel.press({ type: 'Button', text: 'Discard' })
+    assert.deepEqual(drafts, [routing])
+    assert.deepEqual(configs, [snapshot.config])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.errors, [])
     await panel.unmount()
@@ -207,6 +224,30 @@ describe('InboxTab', () => {
 })
 
 describe('SetupTab', () => {
+  test('selects mode, previews upgrade and submits bisect', async () => {
+    const modes: InitInput[] = []
+    const forms: { cmd: string; setup?: string }[] = []
+    let checked = 0
+    let applied = 0
+    let bisected = 0
+    const panel = await mount(() => <SetupTab workspacePath="/repo" hasAidlc initForm={{ mode: 'check', folder: '.' }} jobRunning={false} jobOutput="" lastJob={null} upgradeLoading={false} upgradePlan={{ ok: true, currentCommit: 'abc', items: [{ action: 'update', path: 'a', why: 'new' }], diff: '+change', rawOutput: '', error: null }} bisectForm={{ cmd: 'npm test', setup: 'npm ci' }} onCheckUpgrade={() => { checked++ }} onApplyUpgrade={() => { applied++ }} onBisectFormChange={(value) => forms.push(value)} onRunBisect={() => { bisected++ }} onInitFormChange={(value) => modes.push(value)} onRunInit={() => {}} onOpenFile={() => {}} />)
+    await panel.select({ type: 'RadioGroup', label: 'Mode' }, 'fix')
+    await panel.press({ type: 'Button', text: 'Check Upgrade' })
+    assert.ok(panel.find({ type: 'CodeView' }))
+    await panel.press({ type: 'Button', text: 'Apply Upgrade' })
+    await panel.toggle({ type: 'Collapsible', label: 'Find Bad Ticket (Bisect)' })
+    await panel.type({ type: 'Input', label: 'Failing command' }, 'x', { replace: true })
+    await panel.press({ type: 'Button', text: 'Run Bisect' })
+    assert.equal(modes[0].mode, 'fix')
+    assert.equal(forms.at(-1)?.cmd, 'x')
+    assert.equal(checked, 1)
+    assert.equal(applied, 1)
+    assert.equal(bisected, 1)
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.errors, [])
+    await panel.unmount()
+  })
+
   test('runs init and opens conflict file with zero warnings or errors', async () => {
     const initForm: InitInput = { mode: 'new', folder: '/repo/demo', github: true }
     const lastJob: JobDoneEvent = {
@@ -219,6 +260,7 @@ describe('SetupTab', () => {
 
     const panel = await mount(() => (
       <SetupTab
+        upgradePlan={null} upgradeLoading={false} bisectForm={{ cmd: '' }} onCheckUpgrade={() => {}} onApplyUpgrade={() => {}} onBisectFormChange={() => {}} onRunBisect={() => {}}
         workspacePath="/repo"
         hasAidlc={true}
         initForm={initForm}

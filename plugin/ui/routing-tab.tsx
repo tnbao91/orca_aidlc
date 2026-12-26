@@ -1,5 +1,5 @@
 import {
-  Badge, Button, Card, EmptyState, Grid, Input, Row, Select, Slider, Spinner, Stack, Switch, Table, Text,
+  Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Grid, Input, Row, Select, Slider, Skeleton, Stack, Switch, Table, Text,
   type TableColumn, type TableRow,
 } from 'orca'
 import type {
@@ -246,6 +246,7 @@ export function RoutingTab({
   onChangeDraft, onChangeConfigDraft, onChangeNumericDraft, onChangeAddModelForm, onChangeRemoveAgent, onCommitRouting, onSyncNotice,
   onSave, onReload,
 }: RoutingTabProps) {
+  const isDirty = Boolean(snapshot && (JSON.stringify(draft) !== JSON.stringify(snapshot.routing) || JSON.stringify(configDraft ?? snapshot.config) !== JSON.stringify(snapshot.config)))
   const effectiveConfig = configDraft ?? snapshot?.config ?? null
   const installedList = snapshot?.installed ?? []
   const providerEntries = draft ? Object.entries(draft.providers) : []
@@ -369,11 +370,12 @@ export function RoutingTab({
         </Row>
         <Row gap="xs" align="center" wrap>
           {saveMessage ? <Text size="sm" tone={saveMessage.includes('saved') || saveMessage === 'Routing saved' ? 'success' : 'danger'}>{saveMessage}</Text> : null}
-          {snapshot?.error ? <Text size="sm" tone="danger">{snapshot.error}</Text> : null}
         </Row>
       </Row>
 
-      {loading && !draft ? <Spinner label="Loading routing" /> : null}
+      {snapshot?.error ? <Callout tone="danger" title="Routing Error" icon="error"><Text>{snapshot.error}</Text></Callout> : null}
+      {isDirty ? <Callout tone="warning" title="Unsaved routing changes" icon="warning"><Row gap="xs"><Button size="sm" disabled={saving || hasNumericError} onPress={onSave}>Save Routing</Button><Button size="sm" onPress={() => { if (snapshot?.routing) onChangeDraft(snapshot.routing); if (snapshot?.config && onChangeConfigDraft) onChangeConfigDraft(snapshot.config); if (snapshot?.routing && onChangeNumericDraft) for (const key of ['quota_cooldown_minutes', 'auth_cooldown_minutes', 'worker_timeout_minutes', 'worker_idle_minutes'] as const) onChangeNumericDraft(key, String(snapshot.routing[key])) }}>Discard</Button></Row></Callout> : null}
+      {loading && !draft ? <Skeleton shape="block" lines={3} label="Loading routing" /> : null}
       {!loading && !draft ? (
         <EmptyState title="No routing configuration" description="Could not load .agents/routing.json." icon="settings" />
       ) : null}
@@ -425,7 +427,7 @@ export function RoutingTab({
                 <Stack gap="sm">
                   <Table label="Catalog" columns={CATALOG_COLUMNS} rows={catalogRows} />
                   {onChangeRemoveAgent ? (
-                    <Row gap="sm" align="end" wrap>
+                    <Collapsible title="Remove Model"><Row gap="sm" align="end" wrap>
                       <Select
                         label="Remove Model"
                         value={selectedRemoveAgent}
@@ -445,13 +447,12 @@ export function RoutingTab({
                       >
                         Remove from Catalog
                       </Button>
-                    </Row>
+                    </Row></Collapsible>
                   ) : null}
                 </Stack>
               )}
               {onChangeConfigDraft && onChangeAddModelForm && installedWithModels.length > 0 ? (
-                <Stack gap="sm">
-                  <Text size="sm" weight="semibold">Add / Update Model from Live Orca List</Text>
+                <Collapsible title="Add / Update Model from Live Orca List"><Stack gap="sm">
                   <Grid columns={2} gap="sm">
                     <Select
                       label="Orca Agent CLI"
@@ -493,7 +494,7 @@ export function RoutingTab({
                       Add / Update in Catalog
                     </Button>
                   </Row>
-                </Stack>
+                </Stack></Collapsible>
               ) : null}
             </Stack>
           </Card>
@@ -503,7 +504,7 @@ export function RoutingTab({
               {COMPLEXITY_LEVELS.map((level) => {
                 const rule = draft.complexity_map[level] ?? { target_tier: 2, effort: 'medium' }
                 return (
-                  <Stack key={level} gap="xs">
+                  <Box key={level} padding="xs" radius="sm" border><Row gap="sm" align="center" wrap>
                     <Badge tone={level === 'CRITICAL' ? 'danger' : level === 'HIGH' ? 'warning' : level === 'MEDIUM' ? 'accent' : 'neutral'}>
                       {level}
                     </Badge>
@@ -527,7 +528,7 @@ export function RoutingTab({
                         }
                       />
                     </Grid>
-                  </Stack>
+                  </Row></Box>
                 )
               })}
               <Select
@@ -539,7 +540,7 @@ export function RoutingTab({
             </Stack>
           </Card>
 
-          <Card title="Thresholds & Timeouts">
+          <Collapsible title="Thresholds & Timeouts" description="Quota, cooldowns, and worker limits" defaultOpen={hasNumericError}>
             <Stack gap="md">
               <Slider
                 label="Quota Threshold (%)"
@@ -593,7 +594,7 @@ export function RoutingTab({
                 <Switch label="Auth Watch" checked={draft.auth_watch} onChange={(checked) => onChangeDraft({ ...draft, auth_watch: checked })} />
               </Row>
             </Stack>
-          </Card>
+          </Collapsible>
         </Stack>
       ) : null}
     </Stack>

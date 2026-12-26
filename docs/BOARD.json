@@ -191,15 +191,15 @@
     {
       "id": "T-14",
       "title": "Upgrade Routing progressive disclosure and Setup/Ops Upgrade & Bisect",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [
         "T-13"
       ],
-      "prd_version": "v1.7",
-      "arch_version": "v1.7",
+      "prd_version": "v1.8",
+      "arch_version": "v1.8",
       "complexity": "MEDIUM",
       "risk": "MEDIUM",
-      "visual_review": "REQUIRED"
+      "visual_review": "NOT_REQUIRED"
     }
   ],
   "followups": [
