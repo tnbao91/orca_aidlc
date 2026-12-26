@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.7",
-  "arch_version": "v1.7",
+  "prd_version": "v1.8",
+  "arch_version": "v1.8",
   "tickets": [
     {
       "id": "T-01",
@@ -151,14 +151,26 @@
       "visual_review": "NOT_REQUIRED"
     },
     {
+      "id": "T-15",
+      "title": "Allow reviewed assertion replacements in check_slop hard gate",
+      "status": "DONE",
+      "depends_on": [],
+      "prd_version": "v1.8",
+      "arch_version": "v1.8",
+      "complexity": "LOW",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
       "id": "T-12",
       "title": "Upgrade plugin shell header, live auto-sync, and Board Mission Control",
       "status": "PENDING",
       "depends_on": [
-        "T-11"
+        "T-11",
+        "T-15"
       ],
-      "prd_version": "v1.7",
-      "arch_version": "v1.7",
+      "prd_version": "v1.8",
+      "arch_version": "v1.8",
       "complexity": "MEDIUM",
       "risk": "MEDIUM",
       "visual_review": "REQUIRED"

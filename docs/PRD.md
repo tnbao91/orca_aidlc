@@ -1,5 +1,5 @@
 # PRODUCT / GAME REQUIREMENTS DOCUMENT (PRD / GDD)
-- **Version:** `v1.7`
+- **Version:** `v1.8`
 - **Status:** `DRAFT`
 
 ## 1. Overview & Core Objectives
@@ -38,3 +38,6 @@ Upgrade the Orca AI-DLC plugin panel to an Orca-native Control Tower synchronize
 - **Shell & Board Mission Control (`T-12`):** Compact header with batch progress bar, `<Callout>` notices, iconized tabs with live Inbox actionable count, auto-refresh when visible, interactive 5-status KPI filter strip, action-first `Needs you` and `Running` cards with live agent duration and `Focus Terminal` / `Open Worktree` actions, collapsed `Done` group when > 3 tickets, and a unified collapsible System Status (cooldowns, quota bars, quick health) that auto-opens only on warnings/issues.
 - **Decision Center Inbox & Analytics Model Ledger (`T-13`):** Dedicated `plugin/ui/ledger-tab.tsx` with 4-metric KPI summary strip, sortable comparison `Table`, single-row master-detail `<KeyValue>` view, ticket history with outcome badges, and native `files.saveAs` export; Inbox upgraded with toned `<Box>` decision cards, `<Markdown>` proposal/rule rendering, `<Textarea>` notes, `<Callout>` errors, and collapsible history while preserving all Interactive Inbox safety contracts.
 - **Routing Progressive Disclosure & Setup/Ops Tools (`T-14`):** Unsaved-changes `<Callout>` with Save/Discard in Routing, collapsible Add/Remove Model and Advanced Thresholds sections, compact Complexity matrix; Setup/Ops upgraded with `<RadioGroup>` mode selector, `<CodeView>` scrollable live output, and UI for Template Upgrade (`ops.upgradePlan` / `ops.upgradeApply`) and Find Bad Ticket (`ops.bisect`).
+
+## Reviewed Assertion Replacements in Hard Gate
+Allow a Lead-reviewed, frozen handoff spec to declare exact baseline assertion lines (`## Reviewed Assertion Replacements`) that a UI or behavior migration may replace in a specified test file (`T-15`). Reject any unapproved assertion removal and require at least as many added assertions as replaced assertions so net test coverage cannot drop.

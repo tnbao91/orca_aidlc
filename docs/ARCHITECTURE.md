@@ -1,5 +1,5 @@
 # SYSTEM ARCHITECTURE
-- **Version:** `v1.7`
+- **Version:** `v1.8`
 
 ## 1. Tech Stack & Approved Dependencies
 - **Language / Framework:** [e.g., TypeScript strict, React / Next.js / Phaser]
@@ -46,3 +46,6 @@ Enforce the normal tier ceiling in dispatch before launch, including direct sele
 
 ## Plugin Control Tower UI/UX & Orca App Sync
 Keep `"ui": "components"` targeting Orca Components Catalog v4 (`Box`, `Callout`, `KeyValue`, `Separator`, `Skeleton`, `CodeView`, `Markdown`, `Toolbar`, `IconButton`, `Textarea`, `RadioGroup`, `Field`, `Progress`, sortable `Table`) and Host API 1.10 (`agents.list`, `workspace.list`, `terminal.focus`, `workspace.open`, `files.saveAs`). All new host calls must degrade gracefully when unsupported or when a call fails, without breaking offline/mock tests. Keep `LedgerTab` isolated in `plugin/ui/ledger-tab.tsx` and remove dead inline ledger code from `plugin/ui/board-tab.tsx`. Preserve all existing Interactive Inbox payload contracts, legacy summary fallbacks, URL-only comment hygiene, and zero warnings/errors in `orca plugin check .` and `orca plugin test .`.
+
+## Reviewed Assertion Replacements
+In `.agents/scripts/check_slop.py`, parse `## Reviewed Assertion Replacements` exclusively from the frozen `spec_text` (never from worker-appended sections). Match entries strictly by file path and exact stripped baseline assertion line with 1-to-1 multiset consumption, and verify the test file adds at least as many assertion lines as were replaced. Keep the default `[TEST TAMPERING]` rejection for all other removed assertions.
