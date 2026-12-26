@@ -4,7 +4,6 @@ import * as panelModule from '../panel.tsx'
 import scenarios from '../panel.check.ts'
 import type { BoardData, BoardTicket, ModelLedgerFilter, ModelLedgerSummary, UsageSnapshot } from '../protocol.ts'
 import { BoardTab } from './board-tab.tsx'
-import { UsageTab } from './usage-tab.tsx'
 
 const WORKSPACE = {
   workspaceId: 'ws-1', name: 'orca_aidlc', branch: 'feat/plugin',
@@ -186,6 +185,12 @@ describe('Board Mission Control', () => {
     const panel = await mount(() => <BoardTab board={makeBoard()} cooldowns={usage.cooldowns} accounts={usage.accounts} loading={false} onRefresh={() => {}} onOpenFile={() => {}} onClearCooldown={(provider) => cleared.push(provider)} onFocusTerminal={(id) => focused.push(id)} onOpenWorkspace={(id) => opened.push(id)} onOpenInbox={() => { inbox++ }} liveSync={{ agents: [{ terminalId: 'term-1', title: 'T-02', agent: 'gemini', state: 'working', stateStartedAt: 1767225600000, sessionId: null, taskTitle: 'T-02' }], worktrees: [{ workspaceId: 'ws-2', name: 'Other', branch: 'feat', path: '/other', state: 'working', unread: false, terminalCount: 1 }], updatedAt: '2026-01-01' }} />)
     assert.ok(panel.find({ type: 'Collapsible', label: 'System Status' }))
     assert.ok(panel.find({ type: 'Progress', label: 'anthropic 5h window' }))
+    const quotaBars = panel.findAll({ type: 'Progress' })
+    assert.equal(quotaBars.length, 1)
+    assert.equal(quotaBars[0]?.props.label, 'anthropic 5h window')
+    assert.equal(quotaBars[0]?.props.value, 92)
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.errors, [])
     assert.ok(panel.find({ type: 'Text', text: 'Anthropic at 88%' }))
     await panel.press({ type: 'Button', text: 'Focus Terminal' })
     await panel.press({ type: 'Button', text: 'Open Worktree: Other' })
@@ -231,7 +236,7 @@ describe('Board host integration', () => {
   test('debounces refresh only while visible and cancels it on unmount', async () => {
     const host = mockHost({ requests: scenarios.populated.requests })
     const panel = await mount(panelModule, { host })
-    const boardCalls = () => host.callsOf('plugin.request').filter((call) => call.name === 'board.load').length
+    const boardCalls = () => (host.callsOf('plugin.request') as { name: string }[]).filter((call) => call.name === 'board.load').length
     const initial = boardCalls()
     await panel.post('board.refresh', { reason: 'agent_status' })
     await panel.post('board.refresh', { reason: 'agent_status' })
@@ -257,25 +262,6 @@ describe('Board host integration', () => {
     assert.ok(panel.find({ text: 'Open failed' }))
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.errors, [])
-    await panel.unmount()
-  })
-})
-
-describe('UsageTab', () => {
-  test('renders quota bars grouped by active quota with zero warnings', async () => {
-    const usage = makeUsage()
-    const panel = await mount(() => (
-      <UsageTab
-        usage={usage}
-        loading={false}
-        onRefresh={() => {}}
-      />
-    ))
-
-    assert.deepEqual(panel.warnings, [])
-    assert.deepEqual(panel.errors, [])
-    assert.ok(panel.find({ type: 'Progress', label: 'anthropic 5h window' }))
-    assert.ok(panel.find({ type: 'RelativeTime' }))
     await panel.unmount()
   })
 })

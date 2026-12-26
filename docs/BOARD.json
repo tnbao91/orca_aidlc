@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.9",
-  "arch_version": "v1.9",
+  "prd_version": "v1.10",
+  "arch_version": "v1.10",
   "tickets": [
     {
       "id": "T-01",
@@ -210,6 +210,42 @@
       "arch_version": "v1.9",
       "complexity": "LOW",
       "risk": "MEDIUM",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-20",
+      "title": "Bind Routing saves and recognize workflows before inception (replaces T-17 and T-18)",
+      "status": "DONE",
+      "depends_on": [],
+      "prd_version": "v1.10",
+      "arch_version": "v1.10",
+      "complexity": "HIGH",
+      "risk": "HIGH",
+      "visual_review": "REQUIRED"
+    },
+    {
+      "id": "T-21",
+      "title": "Verify the approved Model Ledger cleanup (replaces T-19)",
+      "status": "DONE",
+      "depends_on": [],
+      "prd_version": "v1.10",
+      "arch_version": "v1.10",
+      "complexity": "MEDIUM",
+      "risk": "LOW",
+      "visual_review": "REQUIRED"
+    },
+    {
+      "id": "T-22",
+      "title": "Align plugin fixtures with the typed Routing protocol",
+      "status": "DONE",
+      "depends_on": [
+        "T-20",
+        "T-21"
+      ],
+      "prd_version": "v1.10",
+      "arch_version": "v1.10",
+      "complexity": "LOW",
+      "risk": "LOW",
       "visual_review": "NOT_REQUIRED"
     }
   ],

@@ -3,7 +3,7 @@ import path from 'node:path'
 import type { HostResult } from 'orca/host'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { isLocalHost } from './lib/exec.ts'
-import type { BoardData, JobDoneEvent, JobProgressEvent, WorkspaceSnapshot } from './protocol.ts'
+import type { BoardData, JobDoneEvent, JobProgressEvent, RoutingPanelSaveInput, RoutingWorkspaceIdentity, WorkspaceSnapshot } from './protocol.ts'
 import { clearProviderCooldown, loadBoard, loadModelLedger, loadUsage } from './services/board-usage.ts'
 import { decideLearnedRule, decideProposal, loadInbox, loadRouting, saveRouting } from './services/routing-inbox.ts'
 import { runBisectJob, runInitJob, runUpgradeApplyJob, runUpgradePlan } from './services/setup-ops.ts'
@@ -35,6 +35,7 @@ export function createWorkerDeps(overrides?: Partial<WorkerDeps>): WorkerDeps {
 }
 
 const activeDisposables: Disposable[] = []
+const BOARD_PENDING_NOTICE = 'The Board is waiting for inception. Use your Lead session to create the project plan.'
 
 function noFocusedWorkspace(): WorkspaceSnapshot {
   return { workspaceId: null, name: '', branch: null, path: null, hostId: null, isLocal: false, hasAidlc: false, notice: 'No focused workspace' }
@@ -76,16 +77,18 @@ export async function resolveWorkspaceSnapshot(
     isLocal &&
     workspacePath !== null &&
     workspacePath.length > 0 &&
-    deps.existsSync(path.join(workspacePath, '.agents', 'routing.json')) &&
-    deps.existsSync(path.join(workspacePath, 'docs', 'BOARD.json'))
+    deps.existsSync(path.join(workspacePath, '.agents', 'routing.json'))
   const notice = !isLocal
     ? 'Remote/WSL workspace: local AI-DLC file operations are disabled'
     : !hasAidlc
       ? 'This workspace is not initialized with Orca AI-DLC'
-      : null
+      : !deps.existsSync(path.join(workspacePath, 'docs', 'BOARD.json')) ? BOARD_PENDING_NOTICE : null
 
   return { workspaceId, name, branch, path: workspacePath, hostId, isLocal, hasAidlc, notice }
 }
+
+const routingIdentity = ({ isLocal, path, branch }: WorkspaceSnapshot): RoutingWorkspaceIdentity | null =>
+  isLocal && path && branch ? { path, branch } : null
 
 async function updateStatusBarNeutral(orca: OrcaWorkerApi, ws: WorkspaceSnapshot): Promise<void> {
   try {
@@ -197,7 +200,7 @@ export function createActivate(overrides?: Partial<WorkerDeps>): (orca: OrcaWork
     }
 
     const refreshIfAidlc = async (ws: WorkspaceSnapshot, fallbackNeutral: boolean): Promise<void> => {
-      if (!ws.hasAidlc) {
+      if (!ws.hasAidlc || ws.notice === BOARD_PENDING_NOTICE) {
         if (fallbackNeutral) await updateStatusBarNeutral(orca, ws)
         return
       }
@@ -247,6 +250,14 @@ export function createActivate(overrides?: Partial<WorkerDeps>): (orca: OrcaWork
       orca.panels.handle(
         'board.load',
         withWs(async (ws) => {
+          if (ws.notice === BOARD_PENDING_NOTICE) {
+            await updateStatusBarNeutral(orca, ws)
+            return {
+              workspace: ws, generatedAt: new Date().toISOString(),
+              counts: { running: 0, needs_you: 0, waiting_lead: 0, pending: 0, done: 0 },
+              tickets: [], health: [], error: null,
+            }
+          }
           const board = await deps.loadBoard(ws)
           await refreshStatusBarAndAlerts(orca, board, alertedKeys)
           return board
@@ -256,8 +267,17 @@ export function createActivate(overrides?: Partial<WorkerDeps>): (orca: OrcaWork
     track(orca.panels.handle('usage.load', withWs((ws) => deps.loadUsage(ws))))
     track(orca.panels.handle('usage.clearCooldown', withWs((ws, inp) => deps.clearProviderCooldown(ws, inp.provider))))
     track(orca.panels.handle('ledger.load', withWs((ws, inp) => deps.loadModelLedger(ws, inp))))
-    track(orca.panels.handle('routing.load', withWs((ws) => deps.loadRouting(ws))))
-    track(orca.panels.handle('routing.save', withWs((ws, inp) => deps.saveRouting(ws, inp))))
+    track(orca.panels.handle('routing.load', withWs(async (ws) => ({
+      ...await deps.loadRouting(ws), identity: routingIdentity(ws),
+    }))))
+    track(orca.panels.handle('routing.save', withWs(async (ws, input: RoutingPanelSaveInput) => {
+      const focused = routingIdentity(ws)
+      if (!focused || !input?.identity?.path || !input.identity.branch)
+        return { ok: false, error: 'Workspace context is unavailable. Reload Routing to retry.' }
+      if (focused.path !== input.identity.path || focused.branch !== input.identity.branch)
+        return { ok: false, error: 'The focused workspace or branch changed. Reload Routing to retry.' }
+      return deps.saveRouting(ws, input)
+    })))
     track(orca.panels.handle('inbox.load', withWs((ws, inp) => deps.loadInbox(ws, inp?.includeDecided))))
     track(orca.panels.handle('inbox.decideProposal', withWs((ws, inp) => deps.decideProposal(ws, inp))))
     track(orca.panels.handle('inbox.decideRule', withWs((ws, inp) => deps.decideLearnedRule(ws, inp))))
@@ -315,7 +335,7 @@ export function createActivate(overrides?: Partial<WorkerDeps>): (orca: OrcaWork
         const ws = await resolveWorkspaceSnapshot(orca, deps)
         await refreshIfAidlc(ws, true)
         if (!ws.workspaceId && !ws.name) return 'Orca AI-DLC: No focused workspace'
-        if (!ws.hasAidlc) return `Orca AI-DLC (${ws.name}): ${ws.notice ?? 'Not initialized'}`
+        if (!ws.hasAidlc || ws.notice) return `Orca AI-DLC (${ws.name}): ${ws.notice ?? 'Not initialized'}`
         return `Orca AI-DLC (${ws.name}): ready`
       })
     )

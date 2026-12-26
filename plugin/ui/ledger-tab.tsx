@@ -131,25 +131,9 @@ export function LedgerTab({ data, filter, sinceDraft, loading, error: loadError,
           <Card key={`${row.provider}:${row.agent}:${row.model}`} title={row.model}>
             <Stack gap="xs">
               <KeyValue items={[{ label: 'Runs & Roles', value: `${row.runs} runs · Review ${reviewCount} / Impl ${implCount} / Audit ${auditCount}` }, { label: 'Total time', value: formatSeconds(m?.totalSeconds) }, { label: 'Verdict median', value: formatSeconds(row.medianSeconds) }, { label: 'Tokens', value: `${formatTokens(m?.totalTokens)} (${m ? `${m.tokenRuns}/${row.runs} runs` : 'unavailable'})` }, { label: 'USD', value: `${formatUsd(m?.costUsd)} (${m ? `${m.costRuns}/${row.runs} runs` : 'unavailable'})` }, { label: 'Problems', value: problemsText }]} />
-              <Text size="sm" weight="medium">
-                {`${row.runs} ${row.runs === 1 ? 'run' : 'runs'} · Review ${reviewCount} / Impl ${implCount} / Audit ${auditCount}`}
-              </Text>
-              <Text size="sm">
-                {`Total time: ${formatSeconds(m?.totalSeconds)} · Verdict median: ${formatSeconds(row.medianSeconds)}`}
-              </Text>
-              <Text size="sm">
-                {`Tokens: ${formatTokens(m?.totalTokens)} (${m ? `${m.tokenRuns}/${row.runs} runs` : 'unavailable'}) · USD: ${formatUsd(m?.costUsd)} (${m ? `${m.costRuns}/${row.runs} runs` : 'unavailable'})`}
-              </Text>
-              <Text muted size="sm">{`Problems: ${problemsText}`}</Text>
               <Collapsible title="Implementation">
                 <Stack gap="xs">
-                  <KeyValue items={[{ label: 'Gate rate', value: formatRate(row.implPassed, row.implFailed) }, { label: 'Audits of own work', value: m ? formatRate(m.auditedPassed, m.auditedFailed) : '—' }, { label: 'First pass', value: m ? formatFirstPass(m.firstPass, m.firstJudged) : '—' }, { label: 'Impl median & P90', value: `${formatSeconds(m?.implMedianSeconds)} / ${formatSeconds(m?.implP90Seconds)}` }, { label: 'Median tokens/impl', value: formatTokens(m?.implMedianTokens) }, { label: 'Cost/impl', value: formatUsd(m?.implCostPerRun) }]} />
-                  <Text size="sm">{`Gate: ${row.implPassed} passed, ${row.implFailed} failed (${formatRate(row.implPassed, row.implFailed)})`}</Text>
-                  <Text size="sm">{`Audits of own work: ${m ? `${m.auditedPassed} passed, ${m.auditedFailed} failed (${formatRate(m.auditedPassed, m.auditedFailed)})` : '—'}`}</Text>
-                  <Text size="sm">{`First pass: ${m ? formatFirstPass(m.firstPass, m.firstJudged) : '—'}`}</Text>
-                  <Text size="sm">{`Impl median: ${formatSeconds(m?.implMedianSeconds)} · P90: ${formatSeconds(m?.implP90Seconds)}`}</Text>
-                  <Text size="sm">{`Median tokens/impl: ${formatTokens(m?.implMedianTokens)} (${m ? `${m.implTokenRuns}/${implVerdicts} runs` : 'unavailable'})`}</Text>
-                  <Text size="sm">{`Cost/impl: ${formatUsd(m?.implCostPerRun)} (${m ? `${m.implCostRuns}/${implVerdicts} runs` : 'unavailable'})`}</Text>
+                  <KeyValue items={[{ label: 'Gate rate', value: `${row.implPassed} passed, ${row.implFailed} failed (${formatRate(row.implPassed, row.implFailed)})` }, { label: 'Audits of own work', value: m ? `${m.auditedPassed} passed, ${m.auditedFailed} failed (${formatRate(m.auditedPassed, m.auditedFailed)})` : '—' }, { label: 'First pass', value: m ? formatFirstPass(m.firstPass, m.firstJudged) : '—' }, { label: 'Impl median & P90', value: `${formatSeconds(m?.implMedianSeconds)} / ${formatSeconds(m?.implP90Seconds)}` }, { label: 'Median tokens/impl', value: `${formatTokens(m?.implMedianTokens)} (${m ? `${m.implTokenRuns}/${implVerdicts} runs` : 'unavailable'})` }, { label: 'Cost/impl', value: `${formatUsd(m?.implCostPerRun)} (${m ? `${m.implCostRuns}/${implVerdicts} runs` : 'unavailable'})` }]} />
                   {!m ? <Text muted size="sm">Detailed metrics unavailable for legacy summary.</Text> : null}
                 </Stack>
               </Collapsible>

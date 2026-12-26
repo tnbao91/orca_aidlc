@@ -11,7 +11,7 @@ function requests(workspace: WorkspaceSnapshot, tickets: BoardTicket[], proposal
     'orca.liveSync': { agents: [{ terminalId: 'term-1', title: 'T-01', agent: 'agent', state: 'working' as const, stateStartedAt: 1767225600000, sessionId: null, taskTitle: 'T-01' }], worktrees: [{ workspaceId: 'other', name: 'Feature', branch: 'feature', path: '/other', state: 'working' as const, unread: false, terminalCount: 1 }], updatedAt: '2026-01-01' },
     'usage.load': { thresholdPercent: 80, accounts: [], cooldowns: [], updatedAt: '2026-01-01', error: null },
     'usage.clearCooldown': { ok: true, output: '' }, 'ledger.load': { rows: [], totalRuns: 0, error: null },
-    'routing.load': { routing, config: null, installed: [], error: null }, 'routing.save': { ok: true, error: null },
+    'routing.load': { routing, config: null, installed: [], error: null, identity: workspace.path && workspace.branch ? { path: workspace.path, branch: workspace.branch } : null }, 'routing.save': { ok: true, error: null },
     'inbox.load': { proposals: proposal ? [{ id: 'p1', ticket: 'T-01', role: 'implement', text: 'Improve rule', decision: null, note: null }] : [], rules: [], evidence: [], error: null },
     'inbox.decideProposal': { ok: true, output: '' }, 'inbox.decideRule': { ok: true, output: '' }, 'file.open': { ok: true, error: null },
     'ops.init': { jobId: 'job', kind: 'init' as const }, 'ops.upgradePlan': { ok: true, currentCommit: null, items: [], diff: '', rawOutput: '', error: null },

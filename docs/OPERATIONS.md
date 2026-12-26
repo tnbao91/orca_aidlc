@@ -26,8 +26,9 @@ separately with `orca plugin install tnbao91/orca_aidlc`. Use
 After `init.py` or `--add`, open a Lead session and agree on the project
 requirements. The installer copies the workflow. The Lead creates the
 project's PRD, architecture and Board during inception. With `--add`,
-the Lead uses any existing project docs as context. The sidebar Board
-becomes available when the Lead writes `docs/BOARD.json`.
+the Lead uses any existing project docs as context. Setup recognizes the
+installed workflow as soon as `.agents/routing.json` exists. The sidebar Board
+loads tickets when the Lead writes `docs/BOARD.json`.
 
 A direct Git clone contains Orca AI-DLC's own docs and backlog. To use that
 checkout for a new project, tell the Lead during inception. Once you agree
@@ -139,8 +140,9 @@ the CLI and payload contracts.
   matches in the Lead-reviewed frozen spec and at least as many added
   assertions. Presets add their own rules and verification commands.
 - [CI](../.github/workflows/ci.yml) rejects committed handoff, review and
-  evidence files, runs gate tests, and selects project and preset checks based
-  on the files present and changed. Keep secrets in the environment or an
+  evidence files, runs the gate, scheduler, worker guard and Inbox tests, and
+  checks the Orca plugin when its manifest is present. Project and preset checks
+  depend on the files present and changed. Keep secrets in the environment or an
   ignored `.env`. Use branch protection and review for publication. Workers
   run as your OS user, and the diff gate only checks files visible to Git.
 

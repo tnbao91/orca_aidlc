@@ -1,22 +1,14 @@
-# PRODUCT / GAME REQUIREMENTS DOCUMENT (PRD / GDD)
-- **Version:** `v1.9`
-- **Status:** `DRAFT`
+# Orca AI-DLC product requirements
+- **Version:** `v1.10`
 
-## 1. Overview & Core Objectives
-[Define product vision, core gameplay/user loop, and measurable success criteria.]
-
-## 2. Functional Requirements
-- **FR-01:** [Core feature specification]
-
-## 3. Non-Functional Requirements (NFRs) & Assets
-- **Performance / Bundle Constraints:** [e.g., 60fps target, < 5MB asset budget]
-- **Security & Privacy:** [Auth, rate-limiting, input validation rules]
-- **Required Assets:** [List sprites, backgrounds, videos, BGM and SFX, and who provides each]
+Orca AI-DLC provides a project workflow and an Orca sidebar for planning, implementing, verifying and publishing tickets. The Lead owns the plan and approval decisions. Workers implement bounded tickets and report the outcome.
 
 ## Template workflow
 One Lead coordinates concurrent independent tickets, handles approvals and integrates verified work serially. Bound concurrency, respect dependencies and retain failed work. The scheduler runs from the CLI. The separate Orca plugin surfaces batch status and approvals.
 
 When a user installs the workflow with `init.py` or `--add`, the Lead asks about the target project before creating its PRD, architecture and Board. Reuse the target project's own materials where present. For a clone used for a new project, confirm the intended use and start the new specification and backlog from the agreed project requirements.
+
+Setup recognizes an installed workflow before the Lead creates the Board. Template upgrades are available in that state. The Board explains that it is waiting for inception and loads tickets after the project Board is created.
 
 ## Interactive Inbox
 Users can approve, defer, reject or discuss a proposal, approve a rule or visual review, and see delivery and execution status. A verified Lead handles the work. Preserve offline decisions, avoid duplicates and show scheduler pauses and failures on the plugin Board. Require verification and a commit for applied changes.
@@ -37,9 +29,11 @@ After both assignments have two counted failures, mark the ticket BLOCKED and pr
 ## Plugin Control Tower UI/UX & Orca App Sync
 Upgrade the Orca AI-DLC plugin panel to an Orca-native Control Tower synchronized live with the Orca desktop app:
 - **Live Orca Sync (`T-11`):** Expose live running agents (`agents.list`), workspace/worktree status (`workspace.list`), one-click terminal focus (`terminal.focus`), workspace navigation (`workspace.open`), and live `board.refresh` events pushed from `agent.status.changed`.
-- **Shell & Board Mission Control (`T-12`):** Compact header with batch progress bar, `<Callout>` notices, iconized tabs with live Inbox actionable count, auto-refresh when visible, interactive 5-status KPI filter strip, action-first `Needs you` and `Running` cards with live agent duration and `Focus Terminal` / `Open Worktree` actions, collapsed `Done` group when > 3 tickets, and a unified collapsible System Status (cooldowns, quota bars, quick health) that auto-opens only on warnings/issues.
+- **Shell & Board Mission Control (`T-12`):** Compact header with batch progress, notices, and iconized tabs. Board and Inbox refresh on agent events while visible. Board includes status filters, actionable `Needs you` and `Running` cards, a collapsed `Done` group for more than three tickets, and System Status for cooldowns, quotas and project health.
 - **Decision Center Inbox & Analytics Model Ledger (`T-13`):** Dedicated `plugin/ui/ledger-tab.tsx` with 4-metric KPI summary strip, sortable comparison `Table`, single-row master-detail `<KeyValue>` view, ticket history with outcome badges, and native `files.saveAs` export; Inbox upgraded with toned `<Box>` decision cards, `<Markdown>` proposal/rule rendering, `<Textarea>` notes, `<Callout>` errors, and collapsible history while preserving all Interactive Inbox safety contracts.
 - **Routing Progressive Disclosure & Setup/Ops Tools (`T-14`):** Unsaved-changes `<Callout>` with Save/Discard in Routing, collapsible Add/Remove Model and Advanced Thresholds sections, compact Complexity matrix; Setup/Ops upgraded with `<RadioGroup>` mode selector, `<CodeView>` scrollable live output, and UI for Template Upgrade (`ops.upgradePlan` / `ops.upgradeApply`) and Find Bad Ticket (`ops.bisect`).
+
+Routing drafts and their save operations belong to the workspace and branch that loaded them. A workspace change invalidates the draft and any late response. Model Ledger displays a single detail view for the selected model and preserves sample coverage for reported metrics.
 
 ## Reviewed Assertion Replacements in Hard Gate
 Allow a Lead-reviewed, frozen handoff spec to declare exact baseline assertion lines (`## Reviewed Assertion Replacements`) that a UI or behavior migration may replace in a specified test file (`T-15`). Reject any unapproved assertion removal and require at least as many added assertions as replaced assertions in the same test file.
