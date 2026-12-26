@@ -1,8 +1,8 @@
-import { atom, read, set, update, plugin, Stack, Row, Text, Heading, Badge, Card, Tabs, Tab, Button, Input, Select, Collapsible, Spinner, EmptyState, type PanelContext } from 'orca'
+import { atom, read, set, update, plugin, Stack, Row, Text, Heading, Badge, Card, Callout, IconButton, Progress, Tabs, Tab, Button, Input, Select, Collapsible, Spinner, EmptyState, type PanelContext } from 'orca'
 import type {
   WorkspaceSnapshot, BoardData, UsageSnapshot, ModelLedgerSummary, ModelLedgerFilter,
   LedgerRun, RoutingSnapshot, RoutingData, OrcaConfigData, InboxSnapshot, InitInput,
-  JobDoneEvent, JobStartResult, ProposalDecideInput, LearnedRuleDecideInput,
+  JobDoneEvent, JobStartResult, ProposalDecideInput, LearnedRuleDecideInput, LiveSyncSnapshot,
 } from './protocol.ts'
 import { BoardTab } from './ui/board-tab.tsx'
 import { RoutingTab, type AddModelFormState } from './ui/routing-tab.tsx'
@@ -14,6 +14,7 @@ const activeTab = atom<Section>('activeTab', 'board', { persist: 'workspace' })
 const workspace = atom<WorkspaceSnapshot | null>(null)
 const board = atom<BoardData | null>(null)
 const boardLoading = atom(false)
+const liveSync = atom<LiveSyncSnapshot | null>(null)
 const usage = atom<UsageSnapshot | null>(null)
 const ledger = atom<ModelLedgerSummary | null>(null)
 const ledgerFilter = atom<ModelLedgerFilter>({})
@@ -54,8 +55,8 @@ async function loadBoard(): Promise<void> {
   const generation = workspaceGeneration
   set(boardLoading, true)
   try {
-    const [nextBoard, nextUsage] = await Promise.all([plugin.request('board.load', undefined), plugin.request('usage.load', undefined)])
-    if (generation === workspaceGeneration) { set(board, nextBoard); set(usage, nextUsage) }
+    const [nextBoard, nextUsage, nextLiveSync] = await Promise.all([plugin.request('board.load', undefined), plugin.request('usage.load', undefined), plugin.request('orca.liveSync', undefined).catch(() => null)])
+    if (generation === workspaceGeneration) { set(board, nextBoard); set(usage, nextUsage); set(liveSync, nextLiveSync) }
   } finally { if (generation === workspaceGeneration) set(boardLoading, false) }
 }
 async function loadLedgerOnly(): Promise<void> {
@@ -127,6 +128,7 @@ function resetWorkspace(): void {
   set(ledgerSinceDraft, '')
   set(ledgerError, null)
   set(board, null)
+  set(liveSync, null)
   set(usage, null)
   if (read(activeTab) === 'usage') set(activeTab, 'ledger')
 }
@@ -157,10 +159,21 @@ export function setup(ctx: PanelContext): void {
       await loadBoard()
     })
   }))
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  const clearRefresh = () => { if (refreshTimer !== undefined) clearTimeout(refreshTimer); refreshTimer = undefined }
+  ctx.signal.addEventListener('abort', clearRefresh, { once: true })
+  ctx.subscriptions.push({ dispose: () => { clearRefresh(); ctx.signal.removeEventListener('abort', clearRefresh) } })
+  ctx.subscriptions.push(plugin.on('board.refresh', () => {
+    if (!read(ctx.visible) || !['board', 'inbox'].includes(read(activeTab))) return
+    clearRefresh()
+    refreshTimer = setTimeout(() => { refreshTimer = undefined; if (read(ctx.visible) && ['board', 'inbox'].includes(read(activeTab))) run(loadActive) }, 250)
+  }))
   ctx.subscriptions.push(plugin.on('board.alert', (event) => set(bannerMessage, event.message)))
   run(() => loadWorkspaceAndActiveTab(ctx.signal))
 }
 function openFile(path: string): void { run(async () => { const result = await plugin.request('file.open', { path }); if (!result.ok) set(bannerMessage, result.error ?? 'Could not open file') }) }
+function focusTerminal(terminalId: string): void { run(async () => { const result = await plugin.request('orca.focusTerminal', { terminalId }); if (!result.ok) set(bannerMessage, result.error ?? 'Could not focus terminal') }) }
+function openWorkspace(workspaceId: string): void { run(async () => { const result = await plugin.request('orca.openWorkspace', { workspaceId }); if (!result.ok) set(bannerMessage, result.error ?? 'Could not open workspace') }) }
 function clearCooldown(provider: string): void { run(async () => {
   set(clearingProvider, provider)
   set(cooldownMessage, null)
@@ -411,16 +424,18 @@ function LedgerTab() {
 export default function Panel() {
   const ws = read(workspace)
   const banner = read(bannerMessage)
+  const currentBoard = read(board)
   const selectedTab = read(activeTab) === 'usage' ? 'ledger' : read(activeTab)
   return <Stack gap="md">
-    <Row gap="sm" align="center" wrap><Heading level={1}>{ws?.name ?? 'Orca AI-DLC'}</Heading>{ws?.branch && ws.branch !== ws.name ? <Badge>{ws.branch}</Badge> : null}<Badge tone={ws?.isLocal === false ? 'warning' : ws?.hasAidlc ? 'success' : 'neutral'}>{ws?.isLocal === false ? 'Remote' : ws?.hasAidlc ? 'AI-DLC' : 'Not initialized'}</Badge></Row>
-    {ws?.notice || banner ? <Card title="Notice"><Stack gap="sm">{ws?.notice ? <Text>{ws.notice}</Text> : null}{banner ? <Row gap="sm" align="center" justify="between"><Text>{banner}</Text><Button size="xs" onPress={() => set(bannerMessage, null)}>Dismiss</Button></Row> : null}</Stack></Card> : null}
+    <Row gap="sm" align="center" wrap><Heading level={2}>{ws?.name ?? 'Orca AI-DLC'}</Heading>{ws?.branch && ws.branch !== ws.name ? <Badge>{ws.branch}</Badge> : null}<Badge tone={ws?.isLocal === false ? 'warning' : ws?.hasAidlc ? 'success' : 'neutral'}>{ws?.isLocal === false ? 'Remote' : ws?.hasAidlc ? 'AI-DLC' : 'Not initialized'}</Badge><IconButton icon="refresh" label="Refresh" onPress={() => run(loadActive)} /></Row>
+    {currentBoard && currentBoard.tickets.length > 0 ? <Stack gap="xs"><Progress label="Batch progress" value={Math.round(100 * currentBoard.counts.done / currentBoard.tickets.length)} /><Text size="sm">{`${currentBoard.counts.done}/${currentBoard.tickets.length} done · ${currentBoard.counts.running} running · ${currentBoard.counts.needs_you} needs you`}</Text></Stack> : null}
+    {ws?.notice || banner ? <Callout tone={ws?.isLocal === false ? "warning" : "accent"} title="Notice" icon="info"><Stack gap="sm">{ws?.notice ? <Text>{ws.notice}</Text> : null}{banner ? <Row gap="sm" align="center" justify="between"><Text>{banner}</Text><Button size="xs" onPress={() => set(bannerMessage, null)}>Dismiss</Button></Row> : null}</Stack></Callout> : null}
     <Tabs label="Orca AI-DLC sections" value={selectedTab} onChange={changeTab}>
-      <Tab value="board" label="Board"><BoardTab board={read(board)} cooldowns={read(usage)?.cooldowns ?? []} cooldownMessage={read(cooldownMessage)} clearingProvider={read(clearingProvider)} loading={read(boardLoading)} onRefresh={() => run(loadBoard)} onOpenFile={openFile} onClearCooldown={clearCooldown} /></Tab>
-      <Tab value="ledger" label="Model Ledger"><LedgerTab /></Tab>
-      <Tab value="routing" label="Routing"><RoutingTab snapshot={read(routingSnapshot)} draft={read(routingDraft)} configDraft={read(routingConfigDraft)} numericDrafts={read(routingNumDrafts)} addModelForm={read(addModelForm)} removeAgent={read(removeAgent)} loading={read(routingLoading)} saving={read(routingSaving)} saveMessage={read(routingSaveMessage)} onChangeDraft={(next) => set(routingDraft, next)} onChangeConfigDraft={(next) => set(routingConfigDraft, next)} onChangeNumericDraft={(key, value) => update(routingNumDrafts, (curr) => ({ ...curr, [key]: value }))} onChangeAddModelForm={(next) => set(addModelForm, next)} onChangeRemoveAgent={(agent) => set(removeAgent, agent)} onCommitRouting={commitRouting} onSyncNotice={(msg) => set(routingSaveMessage, msg)} onSave={saveRouting} onReload={() => run(loadRouting)} /></Tab>
-      <Tab value="inbox" label="Inbox"><InboxTab inbox={read(inbox)} includeDecided={read(includeDecided)} loading={read(inboxLoading)} busyKey={read(inboxBusyKey)} notes={read(inboxNotes)} ruleWhere={read(inboxRuleWhere)} decisionError={read(inboxDecisionError)} lockedKeys={read(inboxLockedIds)} onToggleIncludeDecided={(next) => { set(includeDecided, next); run(() => loadInbox(false)) }} onNoteChange={(key, value) => update(inboxNotes, (current) => ({ ...current, [key]: value }))} onRuleWhereChange={(key, value) => update(inboxRuleWhere, (current) => ({ ...current, [key]: value }))} onDecideProposal={decideProposal} onDecideRule={decideRule} onOpenFile={openFile} onRefresh={() => run(() => loadInbox(true))} /></Tab>
-      <Tab value="setup" label="Setup"><SetupTab workspacePath={ws?.path ?? null} hasAidlc={ws?.hasAidlc ?? false} initForm={read(initForm)} jobRunning={read(activeJobId) !== null} jobOutput={read(jobOutput)} lastJob={read(lastJob)} onInitFormChange={(next) => set(initForm, next)} onRunInit={() => startJob(() => plugin.request('ops.init', read(initForm)))} onOpenFile={openFile} /></Tab>
+      <Tab value="board" icon="layers" label="Board"><BoardTab liveSync={read(liveSync)} accounts={read(usage)?.accounts ?? []} onFocusTerminal={focusTerminal} onOpenWorkspace={openWorkspace} onOpenInbox={() => changeTab('inbox')} board={read(board)} cooldowns={read(usage)?.cooldowns ?? []} cooldownMessage={read(cooldownMessage)} clearingProvider={read(clearingProvider)} loading={read(boardLoading)} onRefresh={() => run(loadBoard)} onOpenFile={openFile} onClearCooldown={clearCooldown} /></Tab>
+      <Tab value="ledger" icon="bar-chart-3" label="Model Ledger"><LedgerTab /></Tab>
+      <Tab value="routing" icon="settings" label="Routing"><RoutingTab snapshot={read(routingSnapshot)} draft={read(routingDraft)} configDraft={read(routingConfigDraft)} numericDrafts={read(routingNumDrafts)} addModelForm={read(addModelForm)} removeAgent={read(removeAgent)} loading={read(routingLoading)} saving={read(routingSaving)} saveMessage={read(routingSaveMessage)} onChangeDraft={(next) => set(routingDraft, next)} onChangeConfigDraft={(next) => set(routingConfigDraft, next)} onChangeNumericDraft={(key, value) => update(routingNumDrafts, (curr) => ({ ...curr, [key]: value }))} onChangeAddModelForm={(next) => set(addModelForm, next)} onChangeRemoveAgent={(agent) => set(removeAgent, agent)} onCommitRouting={commitRouting} onSyncNotice={(msg) => set(routingSaveMessage, msg)} onSave={saveRouting} onReload={() => run(loadRouting)} /></Tab>
+      <Tab value="inbox" icon="bell" label="Inbox"><InboxTab inbox={read(inbox)} includeDecided={read(includeDecided)} loading={read(inboxLoading)} busyKey={read(inboxBusyKey)} notes={read(inboxNotes)} ruleWhere={read(inboxRuleWhere)} decisionError={read(inboxDecisionError)} lockedKeys={read(inboxLockedIds)} onToggleIncludeDecided={(next) => { set(includeDecided, next); run(() => loadInbox(false)) }} onNoteChange={(key, value) => update(inboxNotes, (current) => ({ ...current, [key]: value }))} onRuleWhereChange={(key, value) => update(inboxRuleWhere, (current) => ({ ...current, [key]: value }))} onDecideProposal={decideProposal} onDecideRule={decideRule} onOpenFile={openFile} onRefresh={() => run(() => loadInbox(true))} /></Tab>
+      <Tab value="setup" icon="wrench" label="Setup"><SetupTab workspacePath={ws?.path ?? null} hasAidlc={ws?.hasAidlc ?? false} initForm={read(initForm)} jobRunning={read(activeJobId) !== null} jobOutput={read(jobOutput)} lastJob={read(lastJob)} onInitFormChange={(next) => set(initForm, next)} onRunInit={() => startJob(() => plugin.request('ops.init', read(initForm)))} onOpenFile={openFile} /></Tab>
     </Tabs>
   </Stack>
 }

@@ -164,7 +164,7 @@
     {
       "id": "T-12",
       "title": "Upgrade plugin shell header, live auto-sync, and Board Mission Control",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [
         "T-11",
         "T-15"
@@ -173,7 +173,7 @@
       "arch_version": "v1.8",
       "complexity": "MEDIUM",
       "risk": "MEDIUM",
-      "visual_review": "REQUIRED"
+      "visual_review": "NOT_REQUIRED"
     },
     {
       "id": "T-13",

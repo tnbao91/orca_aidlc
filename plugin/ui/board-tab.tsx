@@ -1,103 +1,35 @@
-import {
-  Badge, Button, Card, Collapsible, EmptyState, Grid, Input, RelativeTime,
-  Row, Select, Spinner, Stack, Table, Text, type TableColumn, type TableRow, type Tone,
-} from 'orca'
-import type {
-  BoardColumn, BoardData, BoardTicket, HealthItem, ModelLedgerFilter, ModelLedgerRow,
-  ModelLedgerSummary, ProviderCooldown,
-} from '../protocol.ts'
+import { atom, read, set, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Grid, Progress, RelativeTime, Row, Skeleton, Stack, Text, type Tone } from 'orca'
+import type { BoardColumn, BoardData, BoardTicket, HealthItem, LiveAgentInfo, LiveSyncSnapshot, ProviderAccountUsage, ProviderCooldown } from '../protocol.ts'
 
 export type BoardTabProps = {
   board: BoardData | null
   cooldowns?: ProviderCooldown[]
   cooldownMessage?: string | null
   clearingProvider?: string | null
-  ledger?: ModelLedgerSummary | null
-  filter?: ModelLedgerFilter
-  sinceDraft?: string
+  liveSync?: LiveSyncSnapshot | null
+  accounts?: ProviderAccountUsage[]
   loading: boolean
   onRefresh: () => void
   onOpenFile: (filePath: string) => void
   onClearCooldown?: (provider: string) => void
-  onFilterChange?: (next: ModelLedgerFilter) => void
-  onSinceDraftChange?: (value: string) => void
+  onFocusTerminal?: (terminalId: string) => void
+  onOpenWorkspace?: (workspaceId: string) => void
+  onOpenInbox?: () => void
 }
 
+const selectedStatus = atom<BoardColumn | null>(null)
 const COLUMNS: readonly { key: BoardColumn; label: string; tone: Tone }[] = [
-  { key: 'running', label: 'Running', tone: 'accent' },
   { key: 'needs_you', label: 'Needs you', tone: 'danger' },
+  { key: 'running', label: 'Running', tone: 'accent' },
   { key: 'waiting_lead', label: 'Waiting Lead', tone: 'warning' },
   { key: 'pending', label: 'Pending', tone: 'neutral' },
   { key: 'done', label: 'Done', tone: 'success' },
 ]
 
-const ROLE_OPTIONS = [
-  { value: 'all', label: 'All' },
-  { value: 'implement', label: 'implement' },
-  { value: 'audit', label: 'audit' },
-  { value: 'review', label: 'review' },
-] as const
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
-
-function parseLedgerRole(value: string): ModelLedgerFilter['role'] {
-  if (value === 'implement' || value === 'audit' || value === 'review') return value
-  return undefined
-}
-
-function buildCleanFilter(role: ModelLedgerFilter['role'], since: string | undefined): ModelLedgerFilter {
-  const next: ModelLedgerFilter = {}
-  if (role) next.role = role
-  if (since && since.trim()) next.since = since.trim()
-  return next
-}
-
 function parseTimestamp(value: string | null): number | null {
   if (!value) return null
   const ms = Date.parse(value)
   return Number.isFinite(ms) ? ms : null
-}
-
-const LEDGER_COLUMNS: readonly TableColumn[] = [
-  { key: 'model', label: 'Model', width: 'auto', minWidth: 'md' },
-  { key: 'runs', label: 'Runs', align: 'end', width: 'xs' },
-  { key: 'ria', label: 'R/I/A', align: 'end', width: 'sm' },
-  { key: 'median', label: 'Time', align: 'end', width: 'xs' },
-]
-
-function formatDuration(seconds: number | null): string {
-  if (seconds === null || !Number.isFinite(seconds)) return '-'
-  const total = Math.round(seconds)
-  if (total < 60) return `${total}s`
-  const mins = Math.floor(total / 60)
-  const rem = total % 60
-  return rem > 0 ? `${mins}m${String(rem).padStart(2, '0')}s` : `${mins}m`
-}
-
-function extractCleanModelId(row: ModelLedgerRow): string {
-  const match = row.model.match(/\(([^)]+)\)/)
-  if (match) {
-    const inner = match[1]
-    const slash = inner.indexOf('/')
-    return slash >= 0 ? inner.slice(slash + 1) : inner
-  }
-  return row.model
-}
-
-function toLedgerTableRow(row: ModelLedgerRow): TableRow {
-  const modelId = extractCleanModelId(row)
-  const rev = row.reviewRuns ?? ((row.reviewOk ?? 0) + (row.reviewNeedsWork ?? 0))
-  const impl = row.implRuns ?? (row.implPassed + row.implFailed)
-  const audit = row.auditRuns ?? (row.auditPassed + row.auditFailed)
-  return {
-    key: `${row.provider}:${row.agent}:${row.model}`,
-    cells: {
-      model: modelId,
-      runs: row.runs,
-      ria: `${rev}/${impl}/${audit}`,
-      median: formatDuration(row.medianSeconds),
-    },
-  }
 }
 
 function healthTone(kind: HealthItem['kind']): Tone {
@@ -155,218 +87,64 @@ function CooldownRow({
   )
 }
 
-function TicketRow({ ticket, onOpenFile }: { ticket: BoardTicket; onOpenFile: (filePath: string) => void }) {
-  const metaParts: string[] = []
-  if (ticket.provider) metaParts.push(`provider: ${ticket.provider}`)
-  if (ticket.agent) metaParts.push(`agent: ${ticket.agent}`)
-  if (ticket.role) metaParts.push(`role: ${ticket.role}`)
-  if (ticket.failures > 0) metaParts.push(`failures: ${ticket.failures}`)
+function matchAgent(ticket: BoardTicket, agents: LiveAgentInfo[]): LiveAgentInfo | undefined {
+  return agents.find((agent) => [agent.taskTitle, agent.title].some((title) => title && (title === ticket.title || title.split(/[^a-zA-Z0-9-]+/).includes(ticket.id))))
+}
 
-  return (
+function TicketRow({ ticket, agent, onOpenFile, onFocusTerminal, onOpenInbox }: {
+  ticket: BoardTicket; agent?: LiveAgentInfo; onOpenFile: (path: string) => void
+  onFocusTerminal?: (id: string) => void; onOpenInbox?: () => void
+}) {
+  const meta = [ticket.provider && `provider: ${ticket.provider}`, ticket.agent && `agent: ${ticket.agent}`, ticket.role && `role: ${ticket.role}`, ticket.failures > 0 && `failures: ${ticket.failures}`].filter(Boolean)
+  return <Box padding="sm" radius="md" border={ticket.column === 'needs_you' ? 'danger' : ticket.column === 'running' ? 'accent' : true} background="card">
     <Stack gap="xs">
       <Row gap="sm" align="center" justify="between" wrap>
+        <Row gap="xs" align="center" wrap><Text weight="semibold">{ticket.id}</Text><Text>{ticket.title}</Text></Row>
         <Row gap="xs" align="center" wrap>
-          <Text weight="semibold">{ticket.id}</Text>
-          <Text>{ticket.title}</Text>
-        </Row>
-        <Row gap="xs" align="center" wrap>
-          {ticket.proposalsCount > 0 ? (
-            <Badge tone="warning">{ticket.proposalsCount} proposals</Badge>
-          ) : null}
+          {ticket.proposalsCount > 0 ? <Button size="xs" variant="outline" onPress={() => onOpenInbox?.()}>{ticket.proposalsCount} proposals</Button> : null}
           <Badge tone={statusTone(ticket)}>{ticket.status || ticket.column}</Badge>
         </Row>
       </Row>
-      {metaParts.length > 0 ? (
-        <Text muted size="sm">{metaParts.join(' · ')}</Text>
-      ) : null}
-      {ticket.blockedReason ? (
-        <Text tone="danger" size="sm">{ticket.blockedReason}</Text>
-      ) : null}
-      {ticket.handoffPath || ticket.reviewPath || ticket.evidenceDir ? (
-        <Row gap="xs" align="center" wrap>
-          {ticket.handoffPath ? (
-            <Button size="xs" variant="outline" icon="file" onPress={() => onOpenFile(ticket.handoffPath!)}>
-              Handoff
-            </Button>
-          ) : null}
-          {ticket.reviewPath ? (
-            <Button size="xs" variant="outline" icon="file-text" onPress={() => onOpenFile(ticket.reviewPath!)}>
-              Review
-            </Button>
-          ) : null}
-          {ticket.evidenceDir ? (
-            <Button size="xs" variant="outline" icon="folder" onPress={() => onOpenFile(ticket.evidenceDir!)}>
-              Evidence
-            </Button>
-          ) : null}
-        </Row>
-      ) : null}
+      {meta.length ? <Text muted size="sm">{meta.join(' · ')}</Text> : null}
+      {ticket.dependsOn.length ? <Badge tone="warning">Waiting on: {ticket.dependsOn.join(', ')}</Badge> : null}
+      {ticket.blockedReason ? <Text tone="danger" size="sm">{ticket.blockedReason}</Text> : null}
+      {agent ? <Row gap="xs" align="center" wrap><Badge tone="accent">{agent.state}</Badge><RelativeTime at={agent.stateStartedAt} format="duration" muted />{agent.terminalId ? <Button size="xs" variant="outline" icon="terminal" onPress={() => onFocusTerminal?.(agent.terminalId!)}>Focus Terminal</Button> : null}</Row> : null}
+      <Row gap="xs" align="center" wrap>
+        {ticket.handoffPath ? <Button size="xs" variant="outline" icon="file" onPress={() => onOpenFile(ticket.handoffPath!)}>Handoff</Button> : null}
+        {ticket.reviewPath ? <Button size="xs" variant="outline" icon="file-text" onPress={() => onOpenFile(ticket.reviewPath!)}>Review</Button> : null}
+        {ticket.evidenceDir ? <Button size="xs" variant="outline" icon="folder" onPress={() => onOpenFile(ticket.evidenceDir!)}>Evidence</Button> : null}
+      </Row>
     </Stack>
-  )
+  </Box>
 }
 
-export function BoardTab({
-  board, cooldowns, cooldownMessage, clearingProvider = null, ledger, filter, sinceDraft,
-  loading, onRefresh, onOpenFile, onClearCooldown, onFilterChange, onSinceDraftChange,
-}: BoardTabProps) {
+export function BoardTab({ board, cooldowns = [], cooldownMessage, clearingProvider = null, liveSync, accounts = [], loading, onRefresh, onOpenFile, onClearCooldown, onFocusTerminal, onOpenWorkspace, onOpenInbox }: BoardTabProps) {
   const counts = board?.counts ?? { running: 0, needs_you: 0, waiting_lead: 0, pending: 0, done: 0 }
-  const hasHealthIssue = board?.health.some((item) => item.kind === 'fail' || item.kind === 'warn') ?? false
-  const ledgerRows = ledger?.rows ?? []
-  const effectiveFilter = filter ?? {}
-  const effectiveSince = sinceDraft !== undefined ? sinceDraft : (effectiveFilter.since ?? '')
-  const trimmedSince = effectiveSince.trim()
-  const sinceInvalid = trimmedSince.length > 0 && !DATE_RE.test(trimmedSince)
-
-  const applySince = () => {
-    if (sinceInvalid || !onFilterChange) return
-    onFilterChange(buildCleanFilter(effectiveFilter.role, trimmedSince || undefined))
-  }
-
-  return (
-    <Stack gap="md">
-      <Row gap="sm" align="center" justify="between" wrap>
-        <Row gap="xs" align="center" wrap>
-          {COLUMNS.map((col) => (
-            <Badge key={col.key} tone={col.tone}>
-              {col.label}: {counts[col.key]}
-            </Badge>
-          ))}
-        </Row>
-        <Button size="sm" variant="outline" icon="refresh" disabled={loading} onPress={onRefresh}>
-          Refresh
-        </Button>
-      </Row>
-
-      {cooldowns !== undefined && onClearCooldown ? (
-        <Card title="Dispatch Cooldowns">
-          <Stack gap="sm">
-            {cooldownMessage ? <Text size="sm" tone="accent">{cooldownMessage}</Text> : null}
-            {cooldowns.length === 0 ? (
-              <EmptyState title="No dispatch history yet" description="Provider dispatch counts and cooldowns appear here after running tickets." />
-            ) : (
-              <Stack gap="md">
-                {cooldowns.map((item) => (
-                  <CooldownRow
-                    key={item.provider}
-                    item={item}
-                    clearingProvider={clearingProvider}
-                    onClearCooldown={onClearCooldown}
-                  />
-                ))}
-              </Stack>
-            )}
-          </Stack>
-        </Card>
-      ) : null}
-
-      {ledger !== undefined && onFilterChange ? (
-        <Card title="Model Ledger">
-          <Stack gap="md">
-            {ledger?.error ? <Text tone="danger">{ledger.error}</Text> : null}
-            <Grid columns={2} gap="sm">
-              <Select
-                label="Role"
-                value={effectiveFilter.role ?? 'all'}
-                options={ROLE_OPTIONS}
-                onChange={(value) => onFilterChange(buildCleanFilter(parseLedgerRole(value), effectiveFilter.since))}
-              />
-              <Input
-                label="Since"
-                placeholder="YYYY-MM-DD"
-                value={effectiveSince}
-                invalid={sinceInvalid}
-                onChange={(value) => {
-                  if (onSinceDraftChange) {
-                    onSinceDraftChange(value)
-                    if (!value.trim() && effectiveFilter.since) onFilterChange(buildCleanFilter(effectiveFilter.role, undefined))
-                  } else {
-                    const trimmed = value.trim()
-                    if (!trimmed || DATE_RE.test(trimmed)) {
-                      onFilterChange(buildCleanFilter(effectiveFilter.role, trimmed || undefined))
-                    }
-                  }
-                }}
-                onSubmit={applySince}
-              />
-            </Grid>
-            {onSinceDraftChange ? (
-              <Row gap="xs" align="center" wrap>
-                <Button size="xs" variant="outline" disabled={sinceInvalid} onPress={applySince}>Apply Date</Button>
-                {trimmedSince ? (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onPress={() => {
-                      onSinceDraftChange('')
-                      onFilterChange(buildCleanFilter(effectiveFilter.role, undefined))
-                    }}
-                  >
-                    Clear Date
-                  </Button>
-                ) : null}
-                {sinceInvalid ? <Text size="xs" tone="danger">Use YYYY-MM-DD format</Text> : null}
-              </Row>
-            ) : null}
-            {ledgerRows.length === 0 ? (
-              <EmptyState title="No ledger runs" description="No model runs match the current filter." />
-            ) : (
-              <Table label="Model Ledger" columns={LEDGER_COLUMNS} rows={ledgerRows.map(toLedgerTableRow)} />
-            )}
-          </Stack>
-        </Card>
-      ) : null}
-
-      {loading && !board ? <Spinner label="Loading board" /> : null}
-
-      {board?.error ? (
-        <Card title="Board Error">
-          <Text tone="danger">{board.error}</Text>
-        </Card>
-      ) : null}
-
-      {board && board.health.length > 0 ? (
-        <Collapsible
-          title="Quick Health"
-          description={`${board.health.length} checks`}
-          defaultOpen={hasHealthIssue}
-        >
-          <Stack gap="xs">
-            {board.health.map((item, idx) => (
-              <Row key={`${item.kind}-${item.label}-${idx}`} gap="sm" align="center" wrap>
-                <Badge tone={healthTone(item.kind)}>{item.kind.toUpperCase()}</Badge>
-                <Text weight="medium">{item.label}</Text>
-                {item.detail ? <Text muted size="sm">{item.detail}</Text> : null}
-              </Row>
-            ))}
-          </Stack>
-        </Collapsible>
-      ) : null}
-
-      {board ? (
-        board.tickets.length === 0 ? (
-          <EmptyState
-            title="No tickets"
-            description="No tickets were found in docs/BOARD.json or active dispatch state."
-            icon="layers"
-          />
-        ) : (
-          <Stack gap="md">
-            {COLUMNS.map((col) => {
-              const items = board.tickets.filter((t) => t.column === col.key)
-              if (items.length === 0) return null
-              return (
-                <Card key={col.key} title={`${col.label} (${items.length})`}>
-                  <Stack gap="md">
-                    {items.map((ticket) => (
-                      <TicketRow key={`${col.key}-${ticket.id}`} ticket={ticket} onOpenFile={onOpenFile} />
-                    ))}
-                  </Stack>
-                </Card>
-              )
-            })}
-          </Stack>
-        )
-      ) : null}
-    </Stack>
-  )
+  const selected = read(selectedStatus)
+  const hasAlert = cooldowns.some((item) => item.quotaUntil || item.authUntil) || accounts.some((account) => account.windows.some((win) => win.nearLimit)) || (board?.health.some((item) => item.kind !== 'ok') ?? false)
+  const worktrees = liveSync?.worktrees.filter((item) => item.workspaceId !== board?.workspace.workspaceId && item.state !== 'inactive') ?? []
+  return <Stack gap="md">
+    <Grid columns={5} gap="xs">{COLUMNS.map((col) => <Box key={col.key} padding="xs" radius="md" border={selected === col.key ? col.tone : true} background={selected === col.key ? 'muted' : 'card'}><Button size="xs" variant="ghost" onPress={() => set(selectedStatus, selected === col.key ? null : col.key)}>{`${col.label}: ${counts[col.key]}`}</Button></Box>)}</Grid>
+    <Button size="sm" variant="outline" icon="refresh" disabled={loading} onPress={onRefresh}>Refresh</Button>
+    {loading && !board ? <Skeleton shape="block" lines={3} label="Loading board" /> : null}
+    {board?.error ? <Callout tone="danger" title="Board Error" icon="error"><Text>{board.error}</Text></Callout> : null}
+    {worktrees.length ? <Row gap="xs" align="center" wrap><Text weight="semibold">Active Worktrees</Text>{worktrees.map((item) => <Button key={item.workspaceId} size="xs" variant="outline" onPress={() => onOpenWorkspace?.(item.workspaceId)}>Open Worktree: {item.name}</Button>)}</Row> : null}
+    {board && board.tickets.length === 0 ? <EmptyState title="No tickets" description="No tickets were found in docs/BOARD.json or active dispatch state." icon="layers" /> : null}
+    {board ? COLUMNS.map((col) => {
+      const items = board.tickets.filter((ticket) => ticket.column === col.key)
+      if (!items.length || (selected && selected !== col.key)) return null
+      const content = <Stack gap="sm">{items.map((ticket) => <TicketRow key={ticket.id} ticket={ticket} agent={matchAgent(ticket, liveSync?.agents ?? [])} onOpenFile={onOpenFile} onFocusTerminal={onFocusTerminal} onOpenInbox={onOpenInbox} />)}</Stack>
+      return col.key === 'done' ? <Collapsible key={col.key} title={`Done (${items.length})`} defaultOpen={items.length <= 3}>{content}</Collapsible> : <Card key={col.key} title={`${col.label} (${items.length})`}>{content}</Card>
+    }) : null}
+    <Collapsible title="System Status" description={`${cooldowns.length} providers · ${accounts.length} accounts · ${board?.health.length ?? 0} checks`} defaultOpen={hasAlert}>
+      <Stack gap="sm">
+        <Text weight="semibold">Dispatch Cooldowns</Text>
+        {cooldownMessage ? <Text size="sm" tone="accent">{cooldownMessage}</Text> : null}
+        {cooldowns.length === 0 ? <EmptyState title="No dispatch history yet" description="Provider dispatch counts and cooldowns appear here after running tickets." /> : cooldowns.map((item) => <CooldownRow key={item.provider} item={item} clearingProvider={clearingProvider} onClearCooldown={onClearCooldown ?? (() => {})} />)}
+        {accounts.filter((account) => account.windows.length > 0).map((account) => <Stack key={`${account.provider}:${account.agent}`} gap="xs">{account.windows.map((win) => <Progress key={win.label} label={`${account.provider} ${win.label}`} value={win.percent} />)}</Stack>)}
+        <Text weight="semibold">Quick Health</Text>
+        {board?.health.map((item, idx) => <Row key={`${item.kind}-${item.label}-${idx}`} gap="sm" align="center" wrap><Badge tone={healthTone(item.kind)}>{item.kind.toUpperCase()}</Badge><Text weight="medium">{item.label}</Text>{item.detail ? <Text muted size="sm">{item.detail}</Text> : null}</Row>)}
+      </Stack>
+    </Collapsible>
+  </Stack>
 }
