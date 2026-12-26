@@ -87,7 +87,7 @@ orca plugin install tnbao91/orca_aidlc --approve <fingerprint>
 | Implement | Dispatch validates the handoff, freezes it and starts one worker. The worker reviews its changes against the spec and runs relevant tests before reporting. |
 | Verify | Dispatch confirms the worker has settled, then runs the hard gate and frozen verification commands. |
 | Retry | A counted failure returns to the same confirmed agent session. A second counted failure ends the assignment and retains both reports, the worktree and the logs. |
-| Escalate | After the first assignment pauses, the Lead can explicitly open a second assignment with higher effort or a stronger model. A different Tier 1 model is also available when the first worker is already at Tier 1. After two failures in the second assignment, wait for the user. |
+| Escalate | After the first assignment pauses, the Lead can open a second assignment with higher effort, a stronger model within Tiers 2–4, or another Tier 2 model if the first worker used Tier 2. After two failures in the second assignment, only an explicit user decision can authorize a single Tier 1 launch. |
 | Publish | After verification and any visual or proposal approval, the scheduler verifies the combined tree on the latest batch revision and publishes one ticket commit. The Lead opens the batch PR. |
 
 A reported implementation failure, a gate failure or a verification failure counts as one attempt. Unresolved worker starts, quota, credentials and integration issues have their own recovery paths. If Orca cannot prove the existing session or its cleanup, keep the ticket worktree and investigate before launching work again.
@@ -204,7 +204,13 @@ On exit `10`, read the two failure reports and choose a second assignment explic
 python3 worker_guard.py --role implement --trust-verify --handoff .agents/handoff_s_9f3a2c_T-01.md --next-assignment --effort high
 ```
 
-Use `--refresh-spec` after a Lead edit, and `--cleanup` after verified integration and any required approvals. Exit `6` in Trust but Verify ends the second assignment and requires user intervention. Existing legacy state can still use the original dispatch roles and recovery commands.
+Use `--refresh-spec` after a Lead edit, and `--cleanup` after verified integration and any required approvals. Exit `6` in Trust but Verify leaves the ticket blocked. After two counted failures in each assignment, show the four results to the user. If the user explicitly approves a Tier 1 model for that ticket, record a reference to their decision and run:
+
+```bash
+python3 worker_guard.py --role implement --trust-verify --handoff .agents/handoff_s_9f3a2c_T-01.md --approve-tier-one user-msg-123 --agent astra
+```
+
+The approval is consumed before the worker-start call. Setup failure, quota, interruption or uncertain delivery consumes the launch as well. The ticket stays blocked on failure and retains its reports and working changes. A successful run passes the normal hard gate and verification before integration. Existing legacy state can still use the original dispatch roles and recovery commands within the normal tier ceiling.
 
 A handoff needs at least one verification line. Each line is one plain command, run without a shell, in order:
 
@@ -237,7 +243,7 @@ Each ticket starts from the latest integrated batch commit in a linked worktree 
 | Proposals pending | Review the proposals with `python3 .agents/scripts/proposals.py --ticket s_abcdef_T-01`, record each user decision with `--decide`, then use `--resume`. |
 | Dispatch exit `1`, `2`, `4`, `8` or `9` | Inspect the role log and resolve the error, provider limit, unexpected edits, spec issue or credentials. Then run `python3 scheduler.py --session s_abcdef --resume --retry T-01`. For exit `8`, fix the spec in the ticket checkout. The scheduler repeats deterministic validation and refreshes any frozen spec before implementation. Legacy checkpoints repeat spec review. Keep the reserved scope and visual-review requirement. |
 | Dispatch exit `10` | Read the retained reports. If the Lead decides to escalate, run `python3 scheduler.py --session s_abcdef --resume --next-assignment T-01 --effort high` or name a stronger agent with `--agent`. |
-| Dispatch exit `6` | For Trust but Verify, retain the worktree and both assignments’ reports and wait for the user's decision. A legacy checkpoint uses the legacy `--retry T-01 --reset T-01` command after approval. |
+| Dispatch exit `6` | For Trust but Verify, retain the worktree and reports. Only after user approval for this ticket, use `python3 scheduler.py --session s_abcdef --resume --approve-tier-one T-01 --agent astra --approval-ref user-msg-123`. The approved launch is single-use. If consumed, review its retained results with the user. A legacy checkpoint uses `--retry T-01 --reset T-01` after approval. |
 | Dispatch exit `7` | Investigate the state-tamper report with the user. The scheduler halts the batch pending manual investigation. |
 | Combined apply or verification failure | Inspect the retained ticket worktree and integration log. After resolving the issue, use `--resume --retry T-01`. The retained verification snapshot must match any patch you retry. |
 | Cleanup failure | Inspect the retained checkout and cleanup log, resolve the cause, then use `--resume --retry T-01`. |
@@ -316,18 +322,18 @@ Agents by tier (1 is strongest), with the model ids from `.orca/config.json`:
 
 How Dispatch picks the initial agent:
 
-- **Target tier:** `complexity_map` gives the tier and effort (LOW 4/low, MEDIUM 3/medium, HIGH 2/high, CRITICAL 1/high).
+- **Target tier:** `complexity_map` gives the tier and effort (LOW 4/low, MEDIUM 3/medium, HIGH 2/high, CRITICAL 2/high). All normal roles, overrides and provider fallback use Tiers 2–4. A second Trust but Verify assignment can raise effort on the same model, move to a stronger normal tier, or use a different model at Tier 2. Tier 1 requires a separate user decision after 2+2 failures.
 - **Subscriptions first:** the providers in `provider_groups.subscription` (`google`, `anthropic`, `openai`) are always tried before `provider_groups.payg`, which is empty in this template. A pay-as-you-go provider you add there is used only when no subscription provider can take the job.
 - **Usage from Orca:** before each pick, dispatch reads `orca account list --json`, the same data as Orca's Usage panel. For each agent it takes the most used window that applies to it (5-hour session, weekly, Fable weekly for fable; for Antigravity the bucket of the model's family, so a Gemini model reads the Gemini bucket and a Claude or GPT model the other one). A window whose reset time has passed counts as 0 %.
 - **Near the limit:** an agent at or over `quota_threshold_percent` (default 90) is skipped like a cooling provider, so the next subscription takes the job, and a `payg` provider only when every subscription is near its limit or cooling.
 - **Rotation:** among the agents left at the chosen tier, dispatch picks the lowest usage in steps of `quota_band_percent` (default 10), then the fewest dispatches in `usage.json`, then the one used longest ago, so usage goes down evenly across your subscriptions instead of one provider taking everything.
 - **No usage data:** an agent Orca shows no usage for (not signed in to Orca, API-key billing, an unknown model family) is never skipped for that. It sits at the average usage of the others at its tier, so rotation by dispatch count decides. When Orca cannot be read at all, dispatch rotates by dispatch count as before and says so.
 - **Missing tier:** if no usable agent in the group sits at the target tier, the nearest weaker tier is used first, then a stronger one. A subscription agent at another tier still beats a `payg` one.
-- **Legacy retries:** after a failed attempt, the next implementer avoids the provider that just failed whenever another one can take the job, so a CRITICAL ticket moves from carbon to astra to fable instead of retrying the same model.
+- **Legacy retries:** after a failed attempt, the next implementer avoids the provider that just failed whenever another one can take the job.
 - **Only one provider left in a legacy retry or audit:** when no other provider can take an audit or a retry, dispatch stays in the implementer's provider but never uses the implementer's own model (or another agent entry that launches the same Orca agent and model). It prefers a model stronger than the implementer's tier, closest to the target tier, so a sonnet implementer is audited by opus. A model near its limit is still skipped first, even if that means a weaker one. Dispatch prints a warning and records `"same_provider": true` in the state's history. If the implementer's own model is the only one left, dispatch exits `1` instead of letting it check itself (`2` if other providers dropped out on quota during that run). For a retry the Lead can still pass `--agent` to retry with the same model on purpose; an audit never accepts the implementer's model, even through `--agent` or `AUDIT_AGENT`.
 - **Quota cooldown:** a quota or rate-limit failure marks that provider for `quota_cooldown_minutes` (default 60) and dispatch retries with the next provider, up to one attempt per provider. Later tickets skip a cooling provider. If every provider is cooling down, dispatch tries them anyway and warns.
 - **Credential cooldown:** a credential failure drops that provider for the rest of the run and marks it for `auth_cooldown_minutes` (default 60). Later tickets skip it like a quota cooldown, and when every provider is cooling down, one cooling for quota is tried before one whose key failed. An agent named with `--agent` or a spec tag is never swapped: its credential failure exits `9`.
-- **Legacy audit:** RISK HIGH targets tier 1, otherwise tier 2, with effort high or medium, using the same subscription-first rotation, never the implementer's provider while another one is usable, and never the implementer's model.
+- **Legacy audit:** Target Tier 2 with high effort for RISK HIGH and medium effort otherwise, using the same subscription-first rotation. The auditor uses another provider whenever possible and a different model in all cases.
 - **Effort fitting:** a routed effort the model lacks moves to the nearest supported level (for example `xhigh` becomes `high` on `carbon`). An explicit one exits `1`.
 
 Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and audited:

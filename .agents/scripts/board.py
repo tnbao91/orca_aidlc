@@ -144,7 +144,10 @@ def classify(entry: dict, now: float) -> tuple[str, str]:
     if state and state.get("trust_assignment") is not None:
         status = state.get("status")
         if status == "BLOCKED":
-            return "needs_you", "BLOCKED after both assignments: read the retained reports and wait for user intervention"
+            if state.get("tier_one_attempt"):
+                return "needs_you", "BLOCKED: the approved Tier 1 launch was already consumed. Review the retained results."
+            return "needs_you", ("BLOCKED after both assignments: review the four reports. "
+                                 "User intervention is required to approve one Tier 1 launch.")
         if status == "ASSIGNMENT_PAUSED":
             return "lead", "first assignment paused: read both reports before choosing a second assignment"
         if status == "VERIFIED" and board_status not in {"BLOCKED", "PENDING_USER_REVIEW"}:

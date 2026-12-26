@@ -1,5 +1,5 @@
 # PRODUCT / GAME REQUIREMENTS DOCUMENT (PRD / GDD)
-- **Version:** `v1.5`
+- **Version:** `v1.6`
 - **Status:** `DRAFT`
 
 ## 1. Overview & Core Objectives
@@ -28,4 +28,6 @@ Check worker health after 60 seconds. Keep healthy workers active and confirm fa
 ## Trust but Verify
 Start a new ticket with deterministic handoff validation. One agent per assignment implements, reviews its own diff against the acceptance criteria, runs relevant tests and reports the outcome. Dispatch runs the required gate and frozen verification commands. Before publishing a ticket, the scheduler verifies the combined result on the latest batch revision and respects existing visual and proposal approvals.
 
-Route the initial assignment by complexity. After the first counted failure, give the same agent its feedback for one retry in the same session with the same model and effort. After two counted failures in an assignment, retain the report and working changes, stop the worker and pause. After the first pause, the Lead may explicitly open a second assignment at a higher supported effort or with a stronger model. A different top-tier model is also an option when the first assignment already used the strongest tier. After two failures in the second assignment, wait for user intervention. Distinguish a worker-declared failure and gate or verification failure from setup, quota, credentials and integration errors. Keep risk visible on the Board.
+Route the initial assignment by complexity using Tiers 2–4. Apply the Tier 2 ceiling to normal worker selection, explicit overrides and provider fallback. Route both HIGH and CRITICAL to Tier 2 by default. After the first counted failure, give the same agent its feedback for one retry in the same session with the same model and effort. After two counted failures in an assignment, retain the reports and working changes, stop the worker and pause. After the first pause, the Lead may explicitly open a second assignment at a higher supported effort, with a stronger model within the ceiling, or with another Tier 2 model if the first assignment used Tier 2. Distinguish a worker-declared failure and gate or verification failure from setup, quota, credentials and integration errors. Keep risk visible on the Board.
+
+After both assignments have two counted failures, mark the ticket BLOCKED and present the four results to the user. An explicit user approval for that ticket permits one Tier 1 worker launch. A successful Tier 1 run follows the existing verification and approval process. A failed Tier 1 run leaves the ticket BLOCKED with its reports and working changes available for the user. The Tier 1 launch has no retry or provider fallback.

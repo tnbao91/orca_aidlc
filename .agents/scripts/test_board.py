@@ -116,8 +116,16 @@ class BoardTest(unittest.TestCase):
         waiting = {i["id"]: i["note"] for i in columns["lead"]}
         blocked = {i["id"]: i["note"] for i in columns["needs_you"]}
         self.assertIn("second assignment", waiting["T-51"])
-        self.assertIn("user intervention", blocked["T-52"])
+        self.assertIn("User intervention", blocked["T-52"])
+        self.assertIn("one Tier 1 launch", blocked["T-52"])
         self.assertNotIn("--reset", blocked["T-52"])
+        path = folder / "s_def456_T-52.json"
+        consumed = json.loads(path.read_text())
+        consumed["tier_one_attempt"] = {"approval": "user-msg-1"}
+        path.write_text(json.dumps(consumed))
+        needs_you = json.loads(self.board("--json"))["columns"]["needs_you"]
+        note = next(item["note"] for item in needs_you if item["id"] == "T-52")
+        self.assertIn("already consumed", note)
 
     def test_text_and_default_path(self):
         self.assertIn("Running (1)", self.board("--text"))

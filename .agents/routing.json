@@ -90,7 +90,7 @@
       "effort": "high"
     },
     "CRITICAL": {
-      "target_tier": 1,
+      "target_tier": 2,
       "effort": "high"
     }
   },

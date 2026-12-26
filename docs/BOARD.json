@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.5",
-  "arch_version": "v1.5",
+  "prd_version": "v1.6",
+  "arch_version": "v1.6",
   "tickets": [
     {
       "id": "T-01",
@@ -96,6 +96,39 @@
       ],
       "prd_version": "v1.5",
       "arch_version": "v1.5",
+      "complexity": "HIGH",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-08",
+      "title": "Cap normal worker routing at Tier 2",
+      "status": "DONE",
+      "depends_on": ["T-07"],
+      "prd_version": "v1.6",
+      "arch_version": "v1.6",
+      "complexity": "MEDIUM",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-09",
+      "title": "Guard the single user-approved Tier 1 launch",
+      "status": "DONE",
+      "depends_on": ["T-08"],
+      "prd_version": "v1.6",
+      "arch_version": "v1.6",
+      "complexity": "HIGH",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-10",
+      "title": "Resume a blocked batch ticket with recorded Tier 1 approval",
+      "status": "DONE",
+      "depends_on": ["T-09"],
+      "prd_version": "v1.6",
+      "arch_version": "v1.6",
       "complexity": "HIGH",
       "risk": "HIGH",
       "visual_review": "NOT_REQUIRED"

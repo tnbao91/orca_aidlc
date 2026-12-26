@@ -213,6 +213,10 @@ class Scheduler:
                     flags.append("--next-assignment")
                     for key, value in selection.items():
                         flags.extend((f"--{key}", value))
+                if approval := record.get("tier_one_approval"):
+                    flags.extend(("--approve-tier-one", approval["ref"], "--agent", approval["agent"]))
+                    if approval.get("effort"):
+                        flags.extend(("--effort", approval["effort"]))
             if record.get("refresh"):
                 flags.append("--refresh-spec")
             if record.get("reset"):
@@ -238,10 +242,13 @@ class Scheduler:
         require(type(code) is int and (process_code is None or process_code == code),
                 f"Invalid dispatch exit receipt: {receipt}")
         role = record["role"]
-        if code != 7 and self.trust and record.get("next_assignment"):
+        tier_one_consumed = False
+        if code != 7 and self.trust and (record.get("next_assignment") or record.get("tier_one_approval")):
             frozen = aidlc_state.load_state(self.handoff(ticket)) or {}
-            if frozen.get("trust_assignment", {}).get("number") == 2:
+            tier_one_consumed = bool(frozen.get("tier_one_attempt"))
+            if record.get("next_assignment") and frozen.get("trust_assignment", {}).get("number") == 2:
                 record.pop("next_assignment")
+            record.pop("tier_one_approval", None)
         if role == "implement" and code in {0, 3, 6, 10}:
             record.update(refresh=False, reset=False)
         if code == 0:
@@ -265,7 +272,9 @@ class Scheduler:
             self.change(record, "implement", failures=failures)
         else:
             message = STOP_REASONS.get(code, "unexpected dispatch exit; inspect the role log")
-            if self.trust and code == 6:
+            if tier_one_consumed:
+                message = "BLOCKED after consuming the approved Tier 1 launch; inspect the retained results"
+            elif self.trust and code == 6:
                 message = "BLOCKED after the second assignment; inspect the retained worktree and failure report"
             elif self.trust and code == 8:
                 message = "deterministic spec validation failed; update the handoff before retrying"
@@ -346,6 +355,19 @@ class Scheduler:
                     f"{assignment} has no confirmed first-assignment pause")
             selection = {key: getattr(self.args, key) for key in ("agent", "effort") if getattr(self.args, key)}
             self.change(record, "implement", next_assignment=selection)
+        approved_tier_one = self.args.approve_tier_one
+        if approved_tier_one:
+            record = self.entries.get(approved_tier_one, {})
+            require(self.trust and record.get("phase") == "stopped",
+                    f"{approved_tier_one} is not awaiting Tier 1 approval")
+            frozen = aidlc_state.load_state(self.handoff(approved_tier_one)) or {}
+            current = frozen.get("trust_assignment", {})
+            require(frozen.get("status") == "BLOCKED" and current.get("number") == 2
+                    and not frozen.get("tier_one_attempt")
+                    and not (current.get("session") or current.get("start_pending")),
+                    f"{approved_tier_one} is not awaiting Tier 1 approval")
+            self.change(record, "implement", tier_one_approval={"ref": self.args.approval_ref,
+                        "agent": self.args.agent, "effort": self.args.effort})
         if retry:
             record = self.entries.get(retry, {})
             phase = record.get("phase")
@@ -355,6 +377,7 @@ class Scheduler:
                 frozen = aidlc_state.load_state(self.handoff(retry)) or {}
                 require(not blocked and frozen.get("status") != "BLOCKED",
                         f"{retry} is BLOCKED after the second assignment")
+                require(not frozen.get("tier_one_attempt"), f"{retry} already consumed the approved Tier 1 launch")
                 require(frozen.get("status") != "ASSIGNMENT_PAUSED" and record["code"] != 10
                         and not record.get("next_assignment"),
                         f"{retry}: use --next-assignment to select the second assignment")
@@ -377,6 +400,9 @@ class Scheduler:
                         f"{retry} dispatch state changed after audit; investigate before continuing")
                 root = self.checkout(retry, record)
                 if snapshot(root, self.location) != record["audit_tree"]:
+                    frozen = aidlc_state.load_state(self.handoff(retry)) or {}
+                    require(not frozen.get("tier_one_attempt"),
+                            f"{retry} already consumed the approved Tier 1 launch. Restore the verified tree.")
                     self.change(record, "implement", visual_approved=False)
                 else:
                     self.change(record, "approved_gate")
@@ -575,12 +601,14 @@ def arguments():
     parser.add_argument("--reset", metavar="ID")
     parser.add_argument("--legacy-workflow", action="store_true", help="Use review, implement and audit for a new batch")
     parser.add_argument("--next-assignment", metavar="ID", help="Open a paused ticket's second assignment")
-    parser.add_argument("--agent", help="Agent for --next-assignment")
-    parser.add_argument("--effort", help="Effort for --next-assignment")
+    parser.add_argument("--approve-tier-one", metavar="ID", help="Use one Tier 1 launch after the user approved this ticket")
+    parser.add_argument("--approval-ref", help="Reference to the user's explicit Tier 1 approval")
+    parser.add_argument("--agent", help="Agent for --next-assignment or --approve-tier-one")
+    parser.add_argument("--effort", help="Effort for --next-assignment or --approve-tier-one")
     args = parser.parse_args()
     if not SESSION_ID.fullmatch(args.session) or args.jobs <= 0:
         parser.error("provide a valid s_XXXXXX session and positive --jobs")
-    decisions = [value for value in (args.approve_visual, args.retry, args.reset, args.next_assignment)
+    decisions = [value for value in (args.approve_visual, args.retry, args.reset, args.next_assignment, args.approve_tier_one)
                  if value is not None]
     if decisions and (not args.resume or args.dry_run or not all(TICKET_ID.fullmatch(value) for value in decisions)):
         parser.error("decisions require --resume with valid ticket IDs")
@@ -588,8 +616,13 @@ def arguments():
         parser.error("--reset ID must accompany --retry for the same ID")
     if any(value is not None and (not value.strip() or value.startswith("-")) for value in (args.agent, args.effort)):
         parser.error("--agent and --effort must be non-empty values")
-    if bool(args.next_assignment) != bool(args.agent or args.effort):
-        parser.error("--next-assignment requires --agent and/or --effort, which apply only to that decision")
+    if bool(args.next_assignment or args.approve_tier_one) != bool(args.agent or args.effort):
+        parser.error("Supply --agent and/or --effort only with --next-assignment or --approve-tier-one")
+    if args.approve_tier_one and (args.next_assignment or args.retry or args.legacy_workflow or not args.agent
+                                  or not args.approval_ref):
+        parser.error("--approve-tier-one requires --agent and --approval-ref and cannot be combined with retry or reassignment")
+    if args.approval_ref is not None and not args.approve_tier_one:
+        parser.error("--approval-ref requires --approve-tier-one")
     if args.next_assignment and (args.retry or args.legacy_workflow):
         parser.error("--next-assignment cannot be combined with --retry or --legacy-workflow")
     return args
