@@ -240,9 +240,7 @@
       "id": "T-19",
       "title": "Consolidate Model Ledger details and remove obsolete Usage",
       "status": "PENDING",
-      "depends_on": [
-        "T-17"
-      ],
+      "depends_on": [],
       "prd_version": "v1.10",
       "arch_version": "v1.10",
       "complexity": "MEDIUM",
