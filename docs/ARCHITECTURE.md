@@ -22,6 +22,7 @@ Encode runtime boundaries directly into file names so both agents and linters en
 
 ## 4. Learned Rules (Steering Memory)
 - [Keep concise and prune obsolete entries. Prefer encoding rules into linter/typechecks rather than growing markdown prose.]
+- When a ticket changes failure handling or recovery behavior, `VERIFY_CMD` must run a regression test for that path.
 
 ## Template scheduler
 Use Python 3.10+ standard library, validated BOARD dependencies and isolated Git worktrees. Preserve dispatch locks and all approvals. Only the coordinator writes batch status. Persist recovery data under Git common dir. Retain context naming and URL comment rules.
