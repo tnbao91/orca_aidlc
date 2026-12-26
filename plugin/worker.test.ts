@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { describe, mockHost, mountWorker, test } from 'orca/testing'
-import type { BoardData, BoardTicket, RoutingData, WorkspaceSnapshot } from './protocol.ts'
+import { describe, mockHost, mount, mountWorker, test } from 'orca/testing'
+import scenarios from "./panel.check.ts"
+import * as panelModule from "./panel.tsx"
+import { runUpgradePlan } from "./services/setup-ops.ts"
+import type { BoardData, BoardTicket, RoutingData, RoutingPanelSaveInput, RoutingSaveResult, RoutingSnapshot, WorkspaceSnapshot } from './protocol.ts'
 import { createActivate, deactivate, type WorkerDeps } from './worker.ts'
 
 const LOCAL_PATH = '/repo/app'
@@ -207,7 +210,7 @@ describe('worker async ops jobs, events, commands, and service delegation', () =
     await worker.request('usage.clearCooldown', { provider: 'openai' })
     await worker.request('ledger.load', { role: 'audit' })
     await worker.request('routing.load')
-    await worker.request('routing.save', { routing: {} as RoutingData })
+    await worker.request('routing.save', { routing: {} as RoutingData, identity: { path: LOCAL_PATH, branch: LOCAL_CTX.branch } })
     await worker.request('inbox.load', { includeDecided: true })
     await worker.request('inbox.decideProposal', { id: 'p1', decision: 'accepted', note: 'yes' })
     await worker.request('inbox.decideRule', { kind: 'slop', decision: 'added', where: 'docs/ARCHITECTURE.md', note: 'n' })
@@ -298,4 +301,197 @@ describe('worker live sync', () => {
     assert.ok(worker.posts.some((p) => p.event === 'board.refresh' && (p.payload as { reason: string }).reason === 'agent_status'))
     await worker.deactivate()
   })
+})
+
+const requests = scenarios.populated.requests
+
+test('pre-Board Setup can preview an upgrade and the Board starts loading after inception', async () => {
+  const host = makeHost()
+  let boardExists = false
+  let boardError: string | null = null
+  const commands: string[][] = []
+  const worker = await mountWorker({ default: createActivate({
+    existsSync: (target) => target === path.join(LOCAL_PATH, '.agents', 'routing.json') ||
+      (boardExists && target === path.join(LOCAL_PATH, 'docs', 'BOARD.json')),
+    runUpgradePlan: (ws, input) => runUpgradePlan(ws, input, async (_cmd, args) => {
+      commands.push([...args])
+      return { ok: true, code: 0, stdout: '  ADD      .agents/new.py\n--- /dev/null\n+++ b/.agents/new.py', stderr: '', timedOut: false }
+    }),
+    loadBoard: async (ws) => {
+      commands.push(['.agents/scripts/board.py', '--json'])
+      return boardError ? { ...makeBoard(ws, [], requests['board.load'].counts), error: boardError }
+        : makeBoard(ws, [makeTicket('T-01', 'BLOCKED', 'needs_you')], { ...requests['board.load'].counts, running: 0, needs_you: 1 })
+    },
+  }), deactivate }, { host })
+  const initial = await worker.request('workspace.info')
+  const waiting = await worker.request('board.load')
+  await worker.emit('agent.status.changed', { workspaceId: LOCAL_WS.id, paneKey: 'p', state: 'working', receivedAt: 1 })
+  assert.equal(initial.hasAidlc, true)
+  assert.match(initial.notice ?? '', /waiting for inception/i)
+  assert.equal(waiting.workspace.notice, initial.notice)
+  assert.equal(waiting.error, null)
+  assert.deepEqual(waiting.tickets, [])
+  assert.deepEqual(commands, [])
+  assert.equal(host.callsOf('notifications.show').length, 0)
+  assert.equal(worker.posts.some((post) => post.event === 'board.alert'), false)
+
+  const panel = await mount(panelModule, { host: mockHost({ requests: {
+    ...requests,
+    'workspace.info': () => worker.request('workspace.info'),
+    'board.load': () => worker.request('board.load'),
+    'ops.upgradePlan': () => worker.request('ops.upgradePlan', { diff: true }),
+  } }) })
+  assert.ok(panel.find({ text: /waiting for inception/i }))
+  await panel.select({ label: 'Orca AI-DLC sections' }, 'setup')
+  assert.equal(panel.find({ text: 'Check Upgrade' })?.disabled, false)
+  await panel.press({ text: 'Check Upgrade' })
+  assert.deepEqual(commands, [['.agents/scripts/upgrade.py', '--diff']])
+  assert.ok(panel.find({ type: 'CodeView' }))
+
+  boardExists = true
+  await panel.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(panel.find({ text: /waiting for inception/i }), null)
+  await panel.select({ label: 'Orca AI-DLC sections' }, 'board')
+  assert.ok(panel.find({ text: 'Ticket T-01' }))
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  boardError = 'Invalid docs/BOARD.json'
+  assert.equal((await worker.request('board.load')).error, boardError)
+  await panel.unmount()
+  await worker.deactivate()
+})
+
+const a = { ...requests['workspace.info'], workspaceId: 'a', name: 'Workspace A', path: '/a', branch: 'main' }
+const b = { ...a, workspaceId: 'b', name: 'Workspace B', path: '/b', branch: 'feature' }
+const save = { type: 'Button', text: 'Save Routing' }
+const routingTab = { label: 'Orca AI-DLC sections' }
+
+function snapshot(ws: typeof a, provider: string) {
+  const { routing } = requests['routing.load']
+  return {
+    routing: { ...routing, providers: { [provider]: true }, catalog: [{ agent: provider, provider, tier: 2 }] },
+    config: { defaultLead: provider, agents: {} }, installed: [], error: null,
+    identity: { path: ws.path, branch: ws.branch },
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+async function routingPanel(load: () => RoutingSnapshot | Promise<RoutingSnapshot>, saveRouting = async (): Promise<RoutingSaveResult> => ({ ok: true, error: null })) {
+  const host = mockHost({ requests: { ...requests, 'workspace.info': a, 'routing.load': load, 'routing.save': saveRouting } })
+  const panel = await mount(panelModule, { host })
+  const saves = () => (host.callsOf('plugin.request') as { name: string; input: unknown }[])
+    .filter(({ name }) => name === 'routing.save').map(({ input }) => input)
+  return { panel, saves }
+}
+
+test('late Routing load from A cannot replace the B draft or its save identity', async () => {
+  const delayed = deferred<RoutingSnapshot>()
+  const started = deferred<void>()
+  const loadedB = deferred<void>()
+  const current = snapshot(b, 'provider-b')
+  let loads = 0
+  const { panel, saves } = await routingPanel(() => {
+    if (loads++ !== 0) { loadedB.resolve(); return current }
+    started.resolve()
+    return delayed.promise
+  })
+  const select = panel.select(routingTab, 'routing')
+  await started.promise
+  const switchWorkspace = panel.post('workspace.updated', b)
+  await loadedB.promise
+  delayed.resolve(snapshot(a, 'provider-a'))
+  await Promise.all([select, switchWorkspace])
+  await panel.press(save)
+  await panel.toggle({ type: 'Collapsible', label: 'Remove Model' })
+  await panel.press({ type: 'Button', text: 'Remove from Catalog' })
+  assert.deepEqual(saves(), [
+    { routing: current.routing, config: current.config, identity: current.identity },
+    { routing: { ...current.routing, catalog: [] }, config: { ...current.config, defaultLead: '' }, identity: current.identity },
+  ])
+  await panel.unmount()
+})
+
+test('failed B load clears the A draft and an older B reload cannot restore Save', async () => {
+  const delayed = deferred<RoutingSnapshot>()
+  const started = deferred<void>()
+  const failed = deferred<void>()
+  let loads = 0
+  const { panel } = await routingPanel(() => {
+    if (++loads === 1) return snapshot(a, 'provider-a')
+    if (loads === 2) { started.resolve(); return delayed.promise }
+    failed.resolve()
+    return { ...snapshot(b, 'partial-provider-b'), error: 'B Routing load failed' }
+  })
+  await panel.select(routingTab, 'routing')
+  const switchWorkspace = panel.post('workspace.updated', b)
+  await started.promise
+  const refresh = panel.press({ label: 'Refresh' })
+  await failed.promise
+  delayed.resolve(snapshot(b, 'older-provider-b'))
+  await Promise.all([switchWorkspace, refresh])
+  assert.ok(panel.find({ text: 'B Routing load failed' }))
+  assert.deepEqual(panel.findAll(save).map(({ disabled }) => disabled), [true])
+  await panel.unmount()
+})
+
+for (const outcome of ['success', 'rejection'] as const) {
+  test(`late A save ${outcome} cannot change B state or reload B`, async () => {
+    const delayed = deferred<RoutingSaveResult>()
+    const started = deferred<void>()
+    const loadedB = deferred<void>()
+    let loads = 0
+    const { panel } = await routingPanel(() => {
+      if (loads++ === 0) return snapshot(a, 'provider-a')
+      loadedB.resolve()
+      return snapshot(b, 'provider-b')
+    }, () => {
+      started.resolve()
+      return delayed.promise
+    })
+    await panel.select(routingTab, 'routing')
+    const saveA = panel.press(save)
+    await started.promise
+    const switchWorkspace = panel.post('workspace.updated', b)
+    await loadedB.promise
+    if (outcome === 'success') delayed.resolve({ ok: true, error: null })
+    else delayed.reject(new Error('A save failed'))
+    await Promise.all([saveA, switchWorkspace])
+    assert.equal(loads, 2)
+    assert.equal(panel.find({ text: outcome === 'success' ? 'Routing saved' : 'A save failed' }), null)
+    assert.equal(Boolean(panel.find(save)?.disabled), false)
+    await panel.unmount()
+  })
+}
+
+test('worker accepts the loaded Routing identity and rejects stale or unavailable context before writes', async () => {
+  const current = snapshot(a, 'provider-a')
+  const request = { routing: current.routing, identity: current.identity }
+  const context = { workspaceId: a.workspaceId, branch: a.branch, displayName: a.name, terminals: [] }
+  const host = mockHost({ results: {
+    'workspace.readContext': context,
+    'workspace.list': { workspaces: [{ id: a.workspaceId, kind: 'worktree', name: a.name, path: a.path, branch: a.branch, hostId: null }], truncated: false },
+  } })
+  const writes: string[] = []
+  const worker = await mountWorker({ default: createActivate({
+    existsSync: () => false,
+    loadRouting: async () => requests['routing.load'],
+    saveRouting: async (ws) => { writes.push(ws.path ?? ''); return { ok: true, error: null } },
+  }), deactivate }, { host })
+  const loaded = await worker.request('routing.load')
+  const matching = await worker.request('routing.save', request)
+  const missing = await worker.request('routing.save', { routing: current.routing } as RoutingPanelSaveInput)
+  const stalePath = await worker.request('routing.save', { ...request, identity: { ...current.identity, path: b.path } })
+  host.respond('workspace.readContext', { ...context, branch: b.branch })
+  const staleBranch = await worker.request('routing.save', request)
+  host.respond('workspace.readContext', null)
+  const unavailable = await worker.request('routing.save', request)
+  assert.deepEqual(writes, [a.path])
+  assert.deepEqual([matching.ok, missing.ok, stalePath.ok, staleBranch.ok, unavailable.ok], [true, false, false, false, false])
+  assert.deepEqual(loaded.identity, current.identity)
+  await worker.deactivate()
 })

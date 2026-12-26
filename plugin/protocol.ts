@@ -191,6 +191,9 @@ export type RoutingSnapshot = {
 
 export type RoutingSaveInput = { routing: RoutingData; config?: OrcaConfigData }
 export type RoutingSaveResult = { ok: boolean; error: string | null }
+export type RoutingWorkspaceIdentity = { path: string; branch: string }
+export type RoutingPanelSnapshot = RoutingSnapshot & { identity: RoutingWorkspaceIdentity | null }
+export type RoutingPanelSaveInput = RoutingSaveInput & { identity: RoutingWorkspaceIdentity }
 
 export type ProposalItem = {
   id: string
@@ -331,8 +334,8 @@ declare module 'orca' {
     'usage.load': { input: undefined; output: UsageSnapshot }
     'usage.clearCooldown': { input: { provider: string }; output: { ok: boolean; output: string } }
     'ledger.load': { input: ModelLedgerFilter | undefined; output: ModelLedgerSummary }
-    'routing.load': { input: undefined; output: RoutingSnapshot }
-    'routing.save': { input: RoutingSaveInput; output: RoutingSaveResult }
+    'routing.load': { input: undefined; output: RoutingPanelSnapshot }
+    'routing.save': { input: RoutingPanelSaveInput; output: RoutingSaveResult }
     'inbox.load': { input: { includeDecided?: boolean } | undefined; output: InboxSnapshot }
     'inbox.decideProposal': { input: ProposalDecideInput; output: { ok: boolean; output: string } }
     'inbox.decideRule': { input: LearnedRuleDecideInput; output: { ok: boolean; output: string } }

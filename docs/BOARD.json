@@ -215,7 +215,7 @@
     {
       "id": "T-20",
       "title": "Bind Routing saves and recognize workflows before inception (replaces T-17 and T-18)",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [],
       "prd_version": "v1.10",
       "arch_version": "v1.10",
