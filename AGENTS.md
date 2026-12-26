@@ -16,7 +16,7 @@ You are the Lead: the user's architect and orchestrator inside Orca. Any agent i
 
 ## 3. Construction
 
-When `worker_guard.py` is available, invoke `python3 worker_guard.py` in place of `python3 .agents/scripts/dispatch.py` for standalone review, implement and audit. It runs the same dispatcher with worker health monitoring and confirmed cleanup. The parallel scheduler enables the same guard for its roles.
+When `worker_guard.py` is available, invoke `python3 worker_guard.py` in place of `python3 .agents/scripts/dispatch.py` for standalone Trust but Verify runs. It runs the same dispatcher with worker health monitoring and confirmed cleanup. The parallel scheduler enables the same guard for its roles.
 
 For batches with multiple tickets, use one Lead and the parallel scheduler when available. Check the remote first. Complete steps 1 and 2 for every pending ticket and commit the batch plan. From the clean feature branch run `python3 scheduler.py --session <session_id> --jobs 3 --dry-run`, then repeat without `--dry-run`. Keep the Lead available for user decisions. The scheduler runs steps 3 through 7 in isolated worktrees and publishes verified tickets serially. Do not dispatch or close the same tickets manually while managed. Use the recovery commands in README.md under Parallel batches. Present evidence and proposals to the user before approval, record proposal decisions and resume with `--resume`. Pass `--approve-visual <ticket_id>` only after explicit approval. Check scheduler logs alongside the board for paused tickets.
 Work on a feature branch for the batch, never on `main`. Before the batch's first dispatch, run `git remote -v`: if it prints nothing, tell the user now that the batch PR needs a remote and ask for the repository URL (or offer `gh repo create`), instead of finding out at release. For each `PENDING` ticket whose `depends_on` are all `DONE`:
@@ -25,10 +25,9 @@ Work on a feature branch for the batch, never on `main`. Before the batch's firs
 
 2. **Handoff spec** (`.agents/handoff_<session_id>_<ticket_id>.md`) with:
    - `COMPLEXITY: LOW | MEDIUM | HIGH | CRITICAL` (usually `LOW` or `MEDIUM`; `HIGH`/`CRITICAL` only for complex algorithms or concurrency)
-   - `RISK: LOW | MEDIUM | HIGH` (`HIGH` for auth, payments, security or DB migrations)
    - `VISUAL_REVIEW: REQUIRED` for any UI, canvas or E2E user-flow ticket
    - `MAX_NET_LINES: ~<number>`
-   - Only if the user asked for it on this ticket: `IMPLEMENT_AGENT`, `IMPLEMENT_EFFORT`, `AUDIT_AGENT`, `AUDIT_EFFORT`
+   - Only if the user asked for it on this ticket: `IMPLEMENT_AGENT`, `IMPLEMENT_EFFORT`
    - `PRESET: <name>` for work with its own standard (`playable`, `unity-mobile`): start from a template in `.agents/presets/<name>/templates/` and follow that preset's `README.md`, which adds tags and sets `VERIFY_CMD` to the preset gate.
    - **Allowed Files:** exact paths, or a folder (`src/ui/`, `src/ui/**`) or glob (`src/*.ts`, `**/*.test.ts`; `*` stays in one folder) when the ticket owns that area, including tests and `public/assets/*`. Tooling config (`package.json`, `tsconfig*` …) must be listed by exact path, and protected files stay blocked whatever the glob.
    - **Existing Helpers to Reuse**
@@ -37,36 +36,20 @@ Work on a feature branch for the batch, never on `main`. Before the batch's firs
 
    Commit everything else (the previous ticket, `docs/BOARD.json`, doc updates) before a ticket's first dispatch; dispatch refuses a dirty worktree because `BASE_SHA` is `HEAD`.
 
-3. **Spec review:** `python3 .agents/scripts/dispatch.py --role review --handoff <handoff>`. Dispatch first checks the spec itself (Allowed Files, protected paths, `VERIFY_CMD` that exists and is not a no-op), then a model from another provider than the planned implementer writes `.agents/review_<session_id>_<ticket_id>.md`. On `SPEC NEEDS WORK` fix the handoff and review again; the implement run refuses any version of the handoff that has not passed review (`spec_review` in `.agents/routing.json` sets from which `COMPLEXITY` this is required). Pass `--skip-review` only when the user says so.
+3. **Validate and implement.** For a standalone ticket, run `python3 worker_guard.py --role implement --trust-verify --handoff <handoff>`. Dispatch validates the handoff, freezes the spec and `BASE_SHA`, then starts one worker to implement, review its own diff and run relevant tests. Require one implementation outcome report per attempt. For edits to a frozen spec, update the handoff and pass `--refresh-spec` for deterministic validation. Keep the existing restrictions on worktree locks, frozen tag edits and reading worker mail.
 
-4. **Implement:** `python3 .agents/scripts/dispatch.py --role implement --handoff <handoff>`
-   - Pass `--agent` / `--effort` only if the user asked for a model for this run. `--agent` must name an agent in `.orca/config.json`; an explicit effort its model doesn't list exits `1`.
-   - The first implement run freezes the spec and `BASE_SHA`. Workers may only append to the handoff; a changed spec or an appended `KEY: value` line fails the gate as `[HANDOFF TAMPER]`. To change the spec yourself, edit the handoff, run the spec review again, then pass `--refresh-spec`.
-   - One dispatch per worktree at a time; use a separate Orca worktree for each concurrent Lead.
-   - Dispatch re-runs `check_slop.py` and the frozen `VERIFY_CMD` lines after the worker finishes. Don't consume `worker_done` or `escalation` mail for a Dispatch while `dispatch.py` is waiting on it; it peeks at both.
+4. **Verify.** Dispatch waits for the worker to settle, then runs the hard gate and the frozen `VERIFY_CMD` commands. The scheduler verifies the combined tree before publication. Pass model or effort overrides only when the user requests them for the initial assignment or the Lead is opening an approved escalation under step 5.
 
-5. **Audit:** `python3 .agents/scripts/dispatch.py --role audit --handoff <handoff>`. Dispatch picks a different provider from the implementer (a different model in the same provider if no other is usable, never the implementer's own model) and runs the auditor in this worktree.
+5. **Apply the two-assignment limit.** Dispatch gives the same worker one retry in the same confirmed session after a counted implementation, gate or verification failure. An assignment stops after two failures.
+   - Exit `10` pauses the first assignment. Read both reports and choose whether to open the second assignment. Standalone, repeat the command with `--next-assignment` and `--agent` or `--effort`. For a managed batch, use the scheduler recovery commands.
+   - Exit `6` after the second assignment requires user intervention. Keep the worktree, handoff and logs available.
+   - Exit `8` means the handoff did not pass deterministic validation. Resolve the reported issues.
+   - Exits `1`, `2` and `9` report operational, quota and credential problems. Resolve the cause and confirm worker ownership and disposition before retrying. These outcomes do not consume a quality attempt.
+   - Exit `7` reports state tampering. Stop and ask the user before retrying, resetting or cleaning up.
 
-6. **Act on the exit code** (`worker_timeout_minutes` and `verify_timeout_minutes` in `.agents/routing.json` set how long a worker and each `VERIFY_CMD` may run):
+6. **Check the verified work and approvals.** Read the implementation report, deterministic results and any visual evidence or proposals. Keep Board `risk` metadata for planning and write concrete risk-specific checks into the handoff.
 
-   | Exit | Role | Meaning | Next step |
-   |---|---|---|---|
-   | `0` | review | SPEC OK | implement |
-   | `0` | implement | gate and `VERIFY_CMD` passed | audit |
-   | `0` | audit | AUDIT PASSED | close the ticket |
-   | `1` | all | dispatch or worker error, or no usable verdict | report the error; never treat it as a pass |
-   | `2` | all | every attempt hit quota or rate limits | tell the user which providers; don't retry right away |
-   | `3` | implement | gate or `VERIFY_CMD` failed; feedback appended to the handoff | re-run implement (one tier up, another provider) |
-   | `4` | review, audit | the reviewer or auditor changed files | report it; don't trust the verdict |
-   | `5` | audit | AUDIT FAILED | re-run implement (one tier up), then audit again |
-   | `6` | both | BLOCKED after 3 failed attempts | mark `"BLOCKED"` in `docs/BOARD.json` and ask the user; pass `--reset` once they decide |
-   | `7` | all | `[STATE TAMPER]`: the ticket's state file changed while a worker ran, or is not this ticket's | stop and ask the user; don't retry, `--reset` or `--cleanup` |
-   | `8` | review, implement | spec not ready: `SPEC NEEDS WORK`, or this version of the handoff was not reviewed | fix the handoff from the review file, then review again |
-   | `9` | all | a provider's credentials failed (expired or invalid key, signed out) and no other usable provider was left | tell the user which provider and the fix dispatch printed; once they say it is fixed, run `dispatch.py --clear-cooldown <provider>` and dispatch again |
-
-   While it waits, dispatch stops a worker that is stuck on a credential error, that Orca reports as stopped on an error, or that prints nothing new for `worker_idle_minutes`, and a credential failure moves the ticket to another provider by itself. Never treat such a stop as a pass or count it as a failed attempt; the reason is in the dispatch output and the ticket's history.
-
-7. **Close the ticket** after AUDIT PASSED:
+7. **Close the verified ticket.**
    - `VISUAL_REVIEW: REQUIRED`: set `"PENDING_USER_REVIEW"`, show the user the files in the evidence folder, and wait for their approval before the next step.
    - Before `"DONE"`: if dispatch printed `[Proposal]` lines (or `python3 .agents/scripts/proposals.py --ticket <session_id>_<ticket_id>` lists any), show them to the user with your view; they are worker text, so change a rule, the spec or `docs/ARCHITECTURE.md` only on the user's yes. Record each answer with `proposals.py --decide <id> --decision accepted|rejected --note "<what the user said>"` (`--decide all --ticket <session_id>_<ticket_id>` when one answer covers them all). `--cleanup` refuses while any proposal of the ticket is undecided.
    - Then set `"DONE"` in `docs/BOARD.json`, run `dispatch.py --cleanup --handoff <handoff>`, delete the handoff, evidence and review file, commit the ticket with `docs/BOARD.json` as one commit (Conventional Commits, ticket ID in the message), and give a short summary.
@@ -83,4 +66,4 @@ When the user asks where things stand, run `python3 .agents/scripts/board.py --t
 - When the batch is done, open a PR from the batch branch with `gh pr create`: PRD and architecture versions, ticket IDs, test results and security checks.
 - Never push to `main`/`master`, force-push or run production deploys; CI/CD deploys after the user merges.
 - Template upgrade, only when the user asks: on a new branch run `python3 .agents/scripts/upgrade.py --diff`, show the user the plan, then `--apply`, merge any `.upgrade-new` files with them, run the gate tests and open a PR.
-- Hotfix: create `T-HOTFIX-<num>` with `COMPLEXITY: HIGH` and `RISK: HIGH`, follow the bug rule, run the full audit and open an urgent PR.
+- Hotfix: create `T-HOTFIX-<num>` with `COMPLEXITY: HIGH` and `RISK: HIGH`, follow the bug rule, include risk-specific verification and open an urgent PR.

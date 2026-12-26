@@ -1,6 +1,6 @@
 # Orca AI-DLC
 
-A multi-agent development workflow that runs on [Orca](https://orca.dev). One **Lead** agent talks with you, writes specs and tickets, and never writes production code itself. Every ticket goes to an **implementer** worker and then to an **auditor** worker from a different provider. A deterministic **hard gate** (`check_slop.py`) checks the diff between them, and `dispatch.py` re-runs the gate itself after each implementer.
+A multi-agent development workflow that runs on [Orca](https://orca.dev). One **Lead** agent talks with you, writes specs and tickets, and never writes production code itself. Each new ticket uses one agent per assignment for implementation and self-review. Dispatch independently verifies the result using the deterministic hard gate and the handoff commands.
 
 The repository is a template. The Lead fills in `docs/PRD.md`, `docs/ARCHITECTURE.md` and `docs/BOARD.json` for your project.
 
@@ -68,7 +68,7 @@ orca plugin install tnbao91/orca_aidlc --approve <fingerprint>
 - [Parallel batches](#parallel-batches)
 - [Status board](#status-board)
 - [Routing](#routing)
-- [Exit codes](#exit-codes)
+- [Legacy exit codes](#legacy-exit-codes)
 - [The hard gate](#the-hard-gate)
 - [Learned rules](#learned-rules)
 - [Recordings and the model ledger](#recordings-and-the-model-ledger)
@@ -81,52 +81,16 @@ orca plugin install tnbao91/orca_aidlc --approve <fingerprint>
 
 ## How it works
 
-```mermaid
-flowchart TD
-    U[You] <-->|chat| L[Lead agent<br/>AGENTS.md]
-    L -->|PRD, ARCHITECTURE, tickets| D[(docs/)]
-    L -->|writes handoff spec| H[.agents/handoff_SESSION_TICKET.md]
-    L -->|dispatch.py --role review| R[Spec checks, then a reviewer<br/>from another provider]
-    R -->|SPEC NEEDS WORK, exit 8| L
-    R -->|SPEC OK, exit 0| L
-    L -->|dispatch.py --role implement| DI[dispatch.py]
-    DI -->|first run: freeze spec + BASE_SHA| S[(.git/aidlc-state/SESSION_TICKET.json)]
-    DI -->|orca orchestration worker-start<br/>--worktree current| W[Implementer worker]
-    W -->|edits Allowed Files,<br/>appends IMPLEMENTATION REPORT| H
-    DI -->|waits: worker_done or report| DI
-    DI -->|re-runs| G{check_slop.py<br/>hard gate}
-    G -->|fail: GATE FEEDBACK, exit 3| L
-    G -->|pass| V{VERIFY_CMD<br/>run by dispatch}
-    V -->|fail: VERIFY FEEDBACK, exit 3| L
-    V -->|pass, exit 0| L
-    L -->|dispatch.py --role audit| DA[dispatch.py]
-    DA -->|other provider than implementer| A[Auditor worker]
-    A -->|appends AUDIT VERDICT| H
-    DA -->|AUDIT FAILED, exit 5| L
-    DA -->|AUDIT PASSED, exit 0| L
-    L -->|3 failures: exit 6 BLOCKED| U
-    L -->|ticket DONE: commit; batch done: gh pr create| PR[Pull request + CI]
-    PR -->|you merge| M[main]
-```
+| Step | What happens |
+| --- | --- |
+| Plan | The Lead updates PRD and Architecture, orders Board dependencies and writes the handoff. Handoffs specify complexity, scope, verification commands and any visual evidence. Board risk informs the checks in the handoff. |
+| Implement | Dispatch validates the handoff, freezes it and starts one worker. The worker reviews its changes against the spec and runs relevant tests before reporting. |
+| Verify | Dispatch confirms the worker has settled, then runs the hard gate and frozen verification commands. |
+| Retry | A counted failure returns to the same confirmed agent session. A second counted failure ends the assignment and retains both reports, the worktree and the logs. |
+| Escalate | After the first assignment pauses, the Lead can explicitly open a second assignment with higher effort or a stronger model. A different Tier 1 model is also available when the first worker is already at Tier 1. After two failures in the second assignment, wait for the user. |
+| Publish | After verification and any visual or proposal approval, the scheduler verifies the combined tree on the latest batch revision and publishes one ticket commit. The Lead opens the batch PR. |
 
-The flow, step by step:
-
-1. **Inception.** You describe a feature. The Lead asks clarifying questions, updates `docs/PRD.md` and `docs/ARCHITECTURE.md` (bumping `Version: vX.Y`), then splits the work into small, dependency-ordered tickets in `docs/BOARD.json`.
-2. **Handoff.** For each ready ticket the Lead writes `.agents/handoff_<session>_<ticket>.md` with `COMPLEXITY`, `RISK`, `VISUAL_REVIEW`, `MAX_NET_LINES`, optional agent/effort overrides, the **Allowed Files**, the steps and one or more `VERIFY_CMD:` lines.
-3. **Spec review.** `dispatch.py --role review` first checks the spec without any model: Allowed Files parse and contain no protected path, every `VERIFY_CMD` exists and is not a no-op such as `true` or `echo`. Problems there stop it with exit `8` before any quota is spent. Otherwise it works out which agent the implement run would pick right now and starts a reviewer from a different provider (never that model), at `spec_review.tier`. The reviewer reads the handoff, the PRD and the architecture and writes `.agents/review_<session>_<ticket>.md` with `SPEC OK` or `SPEC NEEDS WORK` and numbered items (missing Allowed Files, weak verification, vague steps, budget). Dispatch records the verdict with a SHA-256 of the handoff under `aidlc-state/reviews/`, and the implement run refuses (exit `8`) a handoff whose exact text has not passed review, also on `--refresh-spec`. Review findings go to the findings ledger as `review:<kind>`, so `learn_rules.py` can show which spec mistakes repeat.
-4. **Implement.** `dispatch.py --role implement` refuses to start a new ticket on a worktree with uncommitted changes, then freezes the spec and `BASE_SHA` (current `HEAD`) in a state file under the git common dir, picks an agent from `complexity`, the failure count and the subscription usage Orca reports and the shared usage ledger (subscriptions first, least-used first), and starts it with `orca orchestration worker-start --worktree current`, so the worker edits the Lead's own worktree.
-5. **Wait.** Dispatch waits until the worker appends `## IMPLEMENTATION REPORT` to the handoff or Orca posts `worker_done` for that dispatch. It peeks at the Run's inbox with `orca orchestration check --peek --wait --types worker_done,escalation`, so it never takes mail the Lead should read. On every poll it also reads the worker's output (`worker-read`) and status (`worker-show`). The output is read from where Orca puts the screen, `result.terminal.tail` and the chat transcript's `result.transcript.messages[].blocks[]`, so the ~40 metadata values Orca prints after them never push an error line out of view:
-   - **Bad credentials:** when an expired or invalid key, a 401 naming the key or token (any gateway, such as TokenRouter), or a "please log in again" message from Codex, Claude Code or Gemini / Antigravity stays in the last 20 lines of output for `auth_settle_seconds` (default 90), dispatch stops the worker, puts the provider on an auth cooldown in `usage.json` (`auth_until`, `auth_error`), records `auth_error` in the ticket's history and a `worker:auth:<provider>` line in `findings.jsonl`, and starts the same role on another provider. The same happens at once when `worker-start` itself fails that way, or when the worker ends with such a line. It does not count as a failed attempt. When no other usable provider is left (an audit still never runs on the implementer's own model), it exits `9` and prints, per provider, the line it saw and how to fix it.
-   - **Orca escalated the stop:** when the Run's inbox has an `escalation` for this dispatch whose `stopReason` is `errored`, `exited`, `lost`, `never-ready` or `start-failed`, dispatch stops waiting at once. A credential line in the escalation (or Orca's `failureKind: notSignedIn`) moves on to another provider like a bad key, with no settle time; a quota line falls back; anything else exits `1` with the escalation and the worker's last lines.
-   - **Not signed in, per Orca:** when `orca account list --json` says an agent is not signed in (`rateLimits.<agent>.error` or `<agent>.systemDefault.hasAuth: false`), dispatch prints a warning once, writes `signin_warning` on the ledger line and `worker:not-signed-in:<provider>` in `findings.jsonl`, and starts the worker anyway: an agent on an API key or a custom gateway shows the same and may still run.
-   - **Stopped on an error:** when `worker-show` says the worker stopped (for example `errored` or `exited`) on two polls in a row without `worker_done`, dispatch reads its output at once instead of waiting for the timeout: a credential or quota line moves on to another provider; anything else exits `1` with the last lines of output.
-   - **Silent:** when the output, digits aside (so a spinner's timer does not count), has not changed for `worker_idle_minutes` (default 30), the worker is stopped and dispatch exits `1` with its last lines.
-
-   A worker that ends without a report is read with `worker-read`. A quota stop puts that provider on cooldown and falls back to the next one. Anything else, or a timeout, exits `1`, and a timed-out worker is stopped. If the Lead kills dispatch (SIGTERM, SIGINT or SIGHUP), it stops its worker, notes the stop in the history and releases the worktree lock first. Every stop is recorded in the ticket's history (`worker_stopped` with a reason) and in `findings.jsonl` as `worker:<reason>:<provider>`, which survives `--cleanup`.
-6. **Gate and verification.** Dispatch re-runs `check_slop.py --require-state`, then runs the frozen `VERIFY_CMD` commands itself (no shell, with a timeout). A failure appends `## GATE FEEDBACK` or `## VERIFY FEEDBACK` to the handoff and counts as one failed attempt.
-7. **Audit.** `dispatch.py --role audit` starts an auditor from a different provider (or, when only the implementer's provider is usable, a different and preferably stronger model in it) in the same worktree, so it sees the uncommitted diff. It must append `## AUDIT VERDICT` whose first line is `AUDIT PASSED` or `AUDIT FAILED`. If the auditor changes any file, its verdict is rejected.
-8. **Escalation.** Each failed gate, verification or audit raises the next implementer one tier and its effort, and moves it to a different provider than the one that just failed, or to a different model when only that provider is left. After 3 failures the ticket is `BLOCKED` and dispatch refuses to run until the Lead passes `--reset` after asking you.
-9. **Release.** Passed tickets become `DONE`, or `PENDING_USER_REVIEW` when visual evidence needs your approval. The Lead deletes the ticket's state with `--cleanup` and commits the ticket on the batch branch. When the batch is done it opens a PR. CI checks it, and only you merge.
+A reported implementation failure, a gate failure or a verification failure counts as one attempt. Unresolved worker starts, quota, credentials and integration issues have their own recovery paths. If Orca cannot prove the existing session or its cleanup, keep the ticket worktree and investigate before launching work again.
 
 ## Requirements
 
@@ -230,23 +194,17 @@ A preset adds rules and a gate for one kind of work without changing the core wo
 The Lead does this, following `AGENTS.md`. To run it by hand from the Lead's Orca terminal:
 
 ```bash
-git status                       # must be clean: dispatch refuses a new ticket on uncommitted changes
-python3 .agents/scripts/dispatch.py --role review    --handoff .agents/handoff_s_9f3a2c_T-01.md
-python3 .agents/scripts/dispatch.py --role implement --handoff .agents/handoff_s_9f3a2c_T-01.md
-python3 .agents/scripts/dispatch.py --role audit     --handoff .agents/handoff_s_9f3a2c_T-01.md
+git status
+python3 worker_guard.py --role implement --trust-verify --handoff .agents/handoff_s_9f3a2c_T-01.md
 ```
 
-Useful flags:
+On exit `10`, read the two failure reports and choose a second assignment explicitly. For example, use higher supported effort with the same model.
 
-| Flag | Effect |
-| --- | --- |
-| `--agent <name>` | Use this agent from `.orca/config.json` instead of routing |
-| `--effort <level>` | Use this effort; exits `1` if the model does not support it |
-| `--refresh-spec` | Re-freeze the spec after the Lead edits the handoff (for example a `## SPEC DELTA`) |
-| `--reset` | Clear the failure count and `BLOCKED` status after you decide how to continue |
-| `--cleanup` | Delete the ticket's state file and review record once it is `DONE` (no `--role` needed) |
-| `--skip-review` | Freeze the spec without a passed spec review; only when you say so |
-| `--no-record` | Do not record this run's `orca` calls (`"record_runs": false` in `routing.json` turns recording off for good) |
+```bash
+python3 worker_guard.py --role implement --trust-verify --handoff .agents/handoff_s_9f3a2c_T-01.md --next-assignment --effort high
+```
+
+Use `--refresh-spec` after a Lead edit, and `--cleanup` after verified integration and any required approvals. Exit `6` in Trust but Verify ends the second assignment and requires user intervention. Existing legacy state can still use the original dispatch roles and recovery commands.
 
 A handoff needs at least one verification line. Each line is one plain command, run without a shell, in order:
 
@@ -269,7 +227,7 @@ python3 scheduler.py --session s_abcdef --resume
 
 The dry run validates board dependencies, document versions and handoff scopes, then lists ready and deferred tickets and possible scope conflicts. `--jobs` sets the maximum number of running dispatch roles. The scheduler reserves each active ticket's Allowed Files through integration and cleanup. Uncertain glob overlaps serialize, and presets with paired file suffixes reserve the whole scope conservatively. A stopped ticket holds its reservation while unrelated tickets can finish.
 
-Each ticket starts from the latest integrated batch commit in a linked worktree on `aidlc/<session>/<ticket>`. Orca must list that worktree as an active local workspace. Enable external worktree visibility for the repository if registration is missing. Dispatch handles the spec review, implementation, hard gate and audit in the ticket worktree. The scheduler verifies the audited patch and BOARD update together in a detached integration worktree, then fast-forwards the batch to one commit for the ticket. Git hooks and verification commands for the batch should be safe to run in transient checkouts.
+Each ticket starts from the latest integrated batch commit in a linked worktree on `aidlc/<session>/<ticket>`. Orca must list that worktree as an active local workspace. Enable external worktree visibility for the repository if registration is missing. Dispatch validates and verifies the work in the ticket worktree. The scheduler verifies the resulting patch and BOARD update together in a detached integration worktree, then fast-forwards the batch to one commit for the ticket. Git hooks and verification commands for the batch should be safe to run in transient checkouts.
 
 ### Decisions and recovery
 
@@ -277,17 +235,18 @@ Each ticket starts from the latest integrated batch commit in a linked worktree 
 | --- | --- |
 | `PENDING_USER_REVIEW` | Open the evidence path printed by the scheduler. After user approval, run `python3 scheduler.py --session s_abcdef --resume --approve-visual T-01`. |
 | Proposals pending | Review the proposals with `python3 .agents/scripts/proposals.py --ticket s_abcdef_T-01`, record each user decision with `--decide`, then use `--resume`. |
-| Dispatch exit `1`, `2`, `4`, `8` or `9` | Inspect the role log and resolve the error, provider limit, unexpected edits, spec issue or credentials. Then run `python3 scheduler.py --session s_abcdef --resume --retry T-01`. For exit `8`, fix the spec in the ticket checkout. The scheduler reviews it again and refreshes any frozen spec before implementation. Keep the reserved scope and visual-review requirement. |
-| Dispatch exit `6` | Obtain the user's decision, then run `python3 scheduler.py --session s_abcdef --resume --retry T-01 --reset T-01`. |
+| Dispatch exit `1`, `2`, `4`, `8` or `9` | Inspect the role log and resolve the error, provider limit, unexpected edits, spec issue or credentials. Then run `python3 scheduler.py --session s_abcdef --resume --retry T-01`. For exit `8`, fix the spec in the ticket checkout. The scheduler repeats deterministic validation and refreshes any frozen spec before implementation. Legacy checkpoints repeat spec review. Keep the reserved scope and visual-review requirement. |
+| Dispatch exit `10` | Read the retained reports. If the Lead decides to escalate, run `python3 scheduler.py --session s_abcdef --resume --next-assignment T-01 --effort high` or name a stronger agent with `--agent`. |
+| Dispatch exit `6` | For Trust but Verify, retain the worktree and both assignments’ reports and wait for the user's decision. A legacy checkpoint uses the legacy `--retry T-01 --reset T-01` command after approval. |
 | Dispatch exit `7` | Investigate the state-tamper report with the user. The scheduler halts the batch pending manual investigation. |
-| Combined apply or verification failure | Inspect the retained ticket worktree and integration log. After resolving the issue, use `--resume --retry T-01`. Changes to the ticket checkout go through implementation and audit again. |
+| Combined apply or verification failure | Inspect the retained ticket worktree and integration log. After resolving the issue, use `--resume --retry T-01`. The retained verification snapshot must match any patch you retry. |
 | Cleanup failure | Inspect the retained checkout and cleanup log, resolve the cause, then use `--resume --retry T-01`. |
 
 Scheduler checkpoints, role exit receipts, logs and managed worktrees live under `$(git rev-parse --git-common-dir)/aidlc-scheduler/<session>/`. The tracked board records each `DONE` with its integration commit. The scheduler reports interim approvals and failures from its checkpoint, and dispatch records its own outcomes in the shared state.
 
 After interruption, `--resume` consumes completed role receipts and reconciles a completed fast-forward. If a role has no receipt, inspect its log and Orca before acting. An original role that is still running can write the receipt when it exits. A permanently missing receipt, changed batch HEAD or uncertain checkout ownership requires Lead investigation before further scheduling. Keep the checkpoint and retained files available during recovery.
 
-Successful cleanup removes the disposable integration checkout and removes the ticket checkout when its audited content and owned artifacts account for the files there. The scheduler leaves failed integration attempts and checkouts with extra artifacts available for investigation. A run exits `0` when the batch is complete and `1` when tickets need attention or a safety check prevents progress.
+Successful cleanup removes the disposable integration checkout and removes the ticket checkout when its verified content and owned artifacts account for the files there. The scheduler leaves failed integration attempts and checkouts with extra artifacts available for investigation. A run exits `0` when the batch is complete and `1` when tickets need attention or a safety check prevents progress.
 
 ### Interactive Inbox
 
@@ -355,20 +314,20 @@ Agents by tier (1 is strongest), with the model ids from `.orca/config.json`:
 | 3 | sonnet `claude-sonnet-5-6` | terra `gpt-6.1-terra` | |
 | 4 | haiku `claude-haiku-5-5` | luna `gpt-6-luna` | helium `gemini-helium` |
 
-How dispatch picks:
+How Dispatch picks the initial agent:
 
-- **Target tier:** `complexity_map` gives the tier and effort (LOW 4/low, MEDIUM 3/medium, HIGH 2/high, CRITICAL 1/high). Each earlier failure moves the tier up by one (minimum 1) and raises effort from low to medium, or otherwise to high.
+- **Target tier:** `complexity_map` gives the tier and effort (LOW 4/low, MEDIUM 3/medium, HIGH 2/high, CRITICAL 1/high).
 - **Subscriptions first:** the providers in `provider_groups.subscription` (`google`, `anthropic`, `openai`) are always tried before `provider_groups.payg`, which is empty in this template. A pay-as-you-go provider you add there is used only when no subscription provider can take the job.
 - **Usage from Orca:** before each pick, dispatch reads `orca account list --json`, the same data as Orca's Usage panel. For each agent it takes the most used window that applies to it (5-hour session, weekly, Fable weekly for fable; for Antigravity the bucket of the model's family, so a Gemini model reads the Gemini bucket and a Claude or GPT model the other one). A window whose reset time has passed counts as 0 %.
 - **Near the limit:** an agent at or over `quota_threshold_percent` (default 90) is skipped like a cooling provider, so the next subscription takes the job, and a `payg` provider only when every subscription is near its limit or cooling.
 - **Rotation:** among the agents left at the chosen tier, dispatch picks the lowest usage in steps of `quota_band_percent` (default 10), then the fewest dispatches in `usage.json`, then the one used longest ago, so usage goes down evenly across your subscriptions instead of one provider taking everything.
 - **No usage data:** an agent Orca shows no usage for (not signed in to Orca, API-key billing, an unknown model family) is never skipped for that. It sits at the average usage of the others at its tier, so rotation by dispatch count decides. When Orca cannot be read at all, dispatch rotates by dispatch count as before and says so.
 - **Missing tier:** if no usable agent in the group sits at the target tier, the nearest weaker tier is used first, then a stronger one. A subscription agent at another tier still beats a `payg` one.
-- **Retries:** after a failed attempt, the next implementer avoids the provider that just failed whenever another one can take the job, so a CRITICAL ticket moves from carbon to astra to fable instead of retrying the same model.
-- **Only one provider left:** when no other provider can take an audit or a retry, dispatch stays in the implementer's provider but never uses the implementer's own model (or another agent entry that launches the same Orca agent and model). It prefers a model stronger than the implementer's tier, closest to the target tier, so a sonnet implementer is audited by opus. A model near its limit is still skipped first, even if that means a weaker one. Dispatch prints a warning and records `"same_provider": true` in the state's history. If the implementer's own model is the only one left, dispatch exits `1` instead of letting it check itself (`2` if other providers dropped out on quota during that run). For a retry the Lead can still pass `--agent` to retry with the same model on purpose; an audit never accepts the implementer's model, even through `--agent` or `AUDIT_AGENT`.
+- **Legacy retries:** after a failed attempt, the next implementer avoids the provider that just failed whenever another one can take the job, so a CRITICAL ticket moves from carbon to astra to fable instead of retrying the same model.
+- **Only one provider left in a legacy retry or audit:** when no other provider can take an audit or a retry, dispatch stays in the implementer's provider but never uses the implementer's own model (or another agent entry that launches the same Orca agent and model). It prefers a model stronger than the implementer's tier, closest to the target tier, so a sonnet implementer is audited by opus. A model near its limit is still skipped first, even if that means a weaker one. Dispatch prints a warning and records `"same_provider": true` in the state's history. If the implementer's own model is the only one left, dispatch exits `1` instead of letting it check itself (`2` if other providers dropped out on quota during that run). For a retry the Lead can still pass `--agent` to retry with the same model on purpose; an audit never accepts the implementer's model, even through `--agent` or `AUDIT_AGENT`.
 - **Quota cooldown:** a quota or rate-limit failure marks that provider for `quota_cooldown_minutes` (default 60) and dispatch retries with the next provider, up to one attempt per provider. Later tickets skip a cooling provider. If every provider is cooling down, dispatch tries them anyway and warns.
 - **Credential cooldown:** a credential failure drops that provider for the rest of the run and marks it for `auth_cooldown_minutes` (default 60). Later tickets skip it like a quota cooldown, and when every provider is cooling down, one cooling for quota is tried before one whose key failed. An agent named with `--agent` or a spec tag is never swapped: its credential failure exits `9`.
-- **Audit:** RISK HIGH targets tier 1, otherwise tier 2, with effort high or medium, using the same subscription-first rotation, never the implementer's provider while another one is usable, and never the implementer's model.
+- **Legacy audit:** RISK HIGH targets tier 1, otherwise tier 2, with effort high or medium, using the same subscription-first rotation, never the implementer's provider while another one is usable, and never the implementer's model.
 - **Effort fitting:** a routed effort the model lacks moves to the nearest supported level (for example `xhigh` becomes `high` on `carbon`). An explicit one exits `1`.
 
 Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and audited:
@@ -380,7 +339,7 @@ Example from a fake-orca run of 9 LOW and 6 MEDIUM tickets, each implemented and
 | MEDIUM 1 to 6 | sonnet, terra, terra, sonnet, sonnet, terra | neon, opus, neon, sol, neon, neon |
 | Total dispatches | google 10, anthropic 10, openai 10 | |
 
-## Exit codes
+## Legacy exit codes
 
 | Code | Role | Meaning | What the Lead does |
 | --- | --- | --- | --- |
