@@ -105,6 +105,20 @@ class BoardTest(unittest.TestCase):
         self.assertNotIn("https://", page)
         self.assertIn("Needs you <span>3</span>", page)
 
+    def test_trust_assignment_pauses_and_final_block_display_different_actions(self):
+        folder = self.repo / ".git" / "aidlc-state"
+        for ticket, status, failures, number in (("T-51", "ASSIGNMENT_PAUSED", 2, 1), ("T-52", "BLOCKED", 4, 2)):
+            name = f"s_def456_{ticket}"
+            record = state(name, status=status, failures=failures, last="failure")
+            record["trust_assignment"] = {"number": number}
+            (folder / f"{name}.json").write_text(json.dumps(record))
+        columns = json.loads(self.board("--json"))["columns"]
+        waiting = {i["id"]: i["note"] for i in columns["lead"]}
+        blocked = {i["id"]: i["note"] for i in columns["needs_you"]}
+        self.assertIn("second assignment", waiting["T-51"])
+        self.assertIn("user intervention", blocked["T-52"])
+        self.assertNotIn("--reset", blocked["T-52"])
+
     def test_text_and_default_path(self):
         self.assertIn("Running (1)", self.board("--text"))
         out = self.board()

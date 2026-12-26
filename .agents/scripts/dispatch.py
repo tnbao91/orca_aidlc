@@ -530,6 +530,7 @@ def run_trust_assignment(cfg: dict, handoff: Path, state: dict, agent: str | Non
             if assignment.get("terminal"):
                 close_trust_session(handoff, state)
             raise
+        state["status"] = "VERIFIED"
         close_trust_session(handoff, state)
         return
 
