@@ -324,6 +324,9 @@ def record_failure(handoff_path: Path, state: dict, reason: str, ok_code: int, i
     state["failures"] = state.get("failures", 0) + 1
     record_findings(state, reason, items or [])
     state["history"].append({"event": "failure", "reason": reason, "failures": state["failures"], "at": now_iso()})
+    if state.get("tier_one_attempt"):
+        save_state(handoff_path, state)
+        sys.exit(6)
     assignment = state.get("trust_assignment")
     if assignment is not None:
         assignment["failures"].append(reason)
@@ -526,12 +529,13 @@ def enforce_trust_selection(assignment: dict, agent: str, effort: str | None, ti
 
 def run_trust_assignment(cfg: dict, handoff: Path, state: dict, agent: str | None, effort: str | None) -> None:
     assignment = state["trust_assignment"]
+    tier_one = state.get("tier_one_attempt")
     terminal = ""
     while True:
         try:
             run_with_fallback(cfg, "implement", handoff, state, agent, effort, resume_terminal=terminal)
         except SystemExit as exc:
-            if exc.code == 3:
+            if exc.code == 3 and not tier_one:
                 terminal = assignment.pop("terminal")
                 if not terminal:
                     sys.exit("No confirmed terminal is available for a same-session retry.")
@@ -541,6 +545,10 @@ def run_trust_assignment(cfg: dict, handoff: Path, state: dict, agent: str | Non
                 raise
             if assignment.get("terminal"):
                 close_trust_session(handoff, state)
+            if tier_one:
+                print("[Dispatch] BLOCKED: The approved Tier 1 launch was consumed. Review the retained results.",
+                      file=sys.stderr)
+                sys.exit(6)
             raise
         state["status"] = "VERIFIED"
         close_trust_session(handoff, state)
@@ -559,7 +567,7 @@ def close_trust_session(handoff: Path, state: dict) -> None:
 
 def remember_trust_stop(handoff: Path, state: dict, stopped: bool) -> None:
     assignment = state.get("trust_assignment")
-    if stopped and assignment is not None and not assignment["failures"]:
+    if stopped and assignment is not None and (not assignment["failures"] or state.get("tier_one_attempt")):
         assignment.pop("session", None)
         assignment.pop("terminal", None)
         save_state(handoff, state)
@@ -664,7 +672,10 @@ def run_with_fallback(
     base_sha = state["base_sha"]
     failures = state.get("failures", 0)
     assignment = state.get("trust_assignment")
-    if assignment and assignment.get("selection"):
+    tier_one = state.get("tier_one_attempt")
+    if tier_one:
+        override_agent, override_effort, _ = tier_one["selection"]
+    elif assignment and assignment.get("selection"):
         override_agent, override_effort = assignment["selection"][:2]
     excluded_providers: set[str] = set()
     groups = provider_groups(cfg)
@@ -674,7 +685,7 @@ def run_with_fallback(
     verify_timeout_s = routing_minutes(cfg, "verify_timeout_minutes", 20) * 60
     ticket = handoff_path.stem.replace("handoff_", "")
     orca_record.current().event("state", base_sha=base_sha, failures=failures, status=state.get("status", ""))
-    max_attempts = max(4, len({c["provider"] for c in cfg["catalog"]}))
+    max_attempts = 1 if tier_one else max(4, len({c["provider"] for c in cfg["catalog"]}))
     use_orca_usage = cfg.get("orca_usage", True)
     threshold = float(cfg.get("quota_threshold_percent", 90))
     auth_cooldown_minutes = float(cfg.get("auth_cooldown_minutes", 60))
@@ -710,7 +721,7 @@ def run_with_fallback(
     for attempt in range(max_attempts):
         candidates = get_available_catalog(cfg, excluded_providers)
         usage = read_usage()
-        if not candidates:
+        if not candidates and not tier_one:
             dropped_exit("All enabled providers are exhausted, rate-limited or failed their credentials.", auth_failed, quota_failed)
         quotas: dict = {}
         if use_orca_usage and not override_agent:
@@ -850,8 +861,12 @@ def run_with_fallback(
             )
 
         tier = catalog_tier(cfg, agent, 0)
-        require_normal_agent(cfg, agent, tier)
-        if assignment is not None:
+        if tier_one:
+            if tier != 1 or tier_one["model"] != [orca_agent, model]:
+                sys.exit("The approved Tier 1 agent no longer matches its recorded catalog entry.")
+        else:
+            require_normal_agent(cfg, agent, tier)
+        if assignment is not None and not tier_one:
             enforce_trust_selection(assignment, agent, effort, tier)
         same_provider = bool(prev.get("provider")) and provider == prev.get("provider")
         same_model = bool(prev.get("agent")) and agent in same_model_agents(prev["agent"])
@@ -889,8 +904,12 @@ def run_with_fallback(
             "--json",
         ]
 
-        progress = (f"Assignment={assignment['number']} Attempt={len(assignment['failures']) + 1}/{ASSIGNMENT_FAILURES}"
-                    if assignment is not None else f"Attempt={attempt + 1} Failures={failures}/{MAX_FAILURES}")
+        if tier_one:
+            progress = "User-approved Tier 1 Attempt=1/1"
+        elif assignment is not None:
+            progress = f"Assignment={assignment['number']} Attempt={len(assignment['failures']) + 1}/{ASSIGNMENT_FAILURES}"
+        else:
+            progress = f"Attempt={attempt + 1} Failures={failures}/{MAX_FAILURES}"
         print(f"[Dispatch] {progress} Role={role.upper()} Tier={tier} "
               f"-> Agent='{agent}' ({orca_agent}/{model}, effort={effort}) | {handoff_path.name}")
         entry = model_ledger.Entry(
@@ -958,7 +977,8 @@ def run_with_fallback(
 
         dispatch_id = dispatch_id_from(start_res.stdout)
         if assignment is not None:
-            assignment["selection"] = [agent, effort, tier]
+            if not tier_one:
+                assignment["selection"] = [agent, effort, tier]
             assignment.pop("start_pending", None)
             assignment["session"] = dispatch_id
             save_state(handoff_path, state)
@@ -1356,9 +1376,25 @@ def acquire_worktree_lock(handoff_path: Path, role: str, max_age_s: float) -> No
 
     atexit.register(release)
 
+def record_tier_one_approval(cfg: dict, state: dict, agent: str | None, effort: str | None, approval: str) -> None:
+    assignment = state["trust_assignment"]
+    if (state.get("status") != "BLOCKED" or assignment.get("number") != 2
+            or len(assignment.get("failures", [])) != ASSIGNMENT_FAILURES
+            or state.get("failures") != 2 * ASSIGNMENT_FAILURES):
+        sys.exit("Tier 1 requires a blocked ticket after two counted failures in each assignment.")
+    if not agent or catalog_tier(cfg, agent, 0) != 1:
+        sys.exit("Name the exact Tier 1 agent approved by the user.")
+    if not approval.strip() or len(approval) > 200 or not approval.isprintable():
+        sys.exit("Supply a printable user approval reference of at most 200 characters.")
+    orca_agent, model, _, levels = resolve_launch(agent)
+    requested = effort or assignment["selection"][1] or "medium"
+    resolved = fit_effort(agent, requested.lower(), levels, bool(effort))
+    state["tier_one_attempt"] = {"approval": approval.strip(), "selection": [agent, resolved, 1],
+                                 "model": [orca_agent, model], "consumed_at": now_iso()}
+
 def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, reset: bool, skip_review: bool = False,
                   trust_verify: bool = False, next_assignment: bool = False, agent: str | None = None,
-                  effort: str | None = None) -> dict:
+                  effort: str | None = None, tier_one_approval: str | None = None) -> dict:
     if not handoff_path.exists():
         print(f"ERROR: Handoff '{handoff_path}' not found.", file=sys.stderr)
         sys.exit(1)
@@ -1369,6 +1405,11 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         state_tamper_exit(str(err))
     if state is not None and trust_verify != ("trust_assignment" in state):
         sys.exit("Resume this ticket using the workflow that created its frozen state.")
+    if state is not None and state.get("tier_one_attempt"):
+        print("The approved Tier 1 launch was already consumed. Review the retained results.", file=sys.stderr)
+        sys.exit(6)
+    if tier_one_approval is not None and (state is None or not trust_verify):
+        sys.exit("Tier 1 requires an existing blocked Trust but Verify ticket.")
     if next_assignment and (state is None or state.get("status") != "ASSIGNMENT_PAUSED"):
         sys.exit("A second assignment requires two counted failures and a paused first assignment.")
     if trust_verify:
@@ -1418,7 +1459,12 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         if assignment.get("session") or assignment.get("start_pending"):
             sys.exit(f"Unresolved worker start or session {assignment.get('session', '')}. "
                      "Inspect the retained worktree and Orca before retrying.")
-        if next_assignment:
+        if tier_one_approval is not None:
+            tamper = handoff_tamper(handoff_path.read_text("utf-8"), state["spec"], state.get("tags"))
+            if tamper:
+                state_tamper_exit("\n".join(tamper))
+            record_tier_one_approval(cfg, state, agent, effort, tier_one_approval)
+        elif next_assignment:
             previous = assignment["selection"]
             agent = agent or previous[0]
             if agent in same_model_agents(previous[0]) and not effort:
@@ -1449,7 +1495,7 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         state["history"].append({"event": "reset", "at": now_iso()})
         print("[Dispatch] Failure count and BLOCKED status reset.")
     save_state(handoff_path, state)
-    if state.get("status") == "BLOCKED":
+    if state.get("status") == "BLOCKED" and tier_one_approval is None:
         recovery = "Both assignments are exhausted. Keep the reports and wait for user intervention." if trust_verify else (
             "Ask the user, then re-run with --reset.")
         print(f"[Dispatch] BLOCKED after {state['failures']} failed attempts. {recovery}", file=sys.stderr)
@@ -1468,6 +1514,8 @@ def main():
     parser.add_argument("--skip-review", action="store_true", help="Lead only, when the user says so: freeze the spec without a passed spec review")
     parser.add_argument("--trust-verify", action="store_true", help="Run deterministic verification with two attempts per agent assignment")
     parser.add_argument("--next-assignment", action="store_true", help="Lead only: open the second assignment with an explicit model or effort")
+    parser.add_argument("--approve-tier-one", metavar="USER_APPROVAL_REF",
+                        help="Lead only: record the user's ticket-specific approval for one Tier 1 launch")
     parser.add_argument("--clear-cooldown", metavar="PROVIDER", help="after the user fixed a key or a limit reset: let routing use this provider again")
     parser.add_argument("--no-record", action="store_true", help="do not record this run's orca calls (routing.json record_runs turns it off for good)")
     args = parser.parse_args()
@@ -1481,6 +1529,10 @@ def main():
     if not args.handoff:
         parser.error("--handoff is required")
     handoff_path = Path(args.handoff)
+    if args.approve_tier_one is not None and (
+        not args.trust_verify or not args.agent or args.next_assignment or args.refresh_spec or args.cleanup
+    ):
+        parser.error("--approve-tier-one requires --trust-verify and --agent for a blocked ticket")
     if args.cleanup:
         try:
             existing = load_state(handoff_path)
@@ -1489,6 +1541,8 @@ def main():
         assignment = (existing or {}).get("trust_assignment", {})
         if assignment.get("session") or assignment.get("start_pending"):
             sys.exit("Resolve the owned worker session before removing the dispatcher state.")
+        if existing and existing.get("tier_one_attempt") and existing.get("status") != "VERIFIED":
+            sys.exit("Retain the blocked ticket and its consumed Tier 1 approval.")
         waiting = proposals.undecided(ticket_id(handoff_path))
         if waiting:
             print(f"ERROR: Ticket {ticket_id(handoff_path)} has {len(waiting)} worker proposal(s) without the user's decision:", file=sys.stderr)
@@ -1527,7 +1581,7 @@ def main():
             run_review(cfg, handoff_path, args.agent, args.effort)
             return
         state = prepare_state(cfg, args.role, handoff_path, args.refresh_spec, args.reset, args.skip_review,
-                              args.trust_verify, args.next_assignment, args.agent, args.effort)
+                              args.trust_verify, args.next_assignment, args.agent, args.effort, args.approve_tier_one)
         if args.trust_verify:
             assignment = state["trust_assignment"]
             agent = args.agent or (assignment.get("previous_selection") or [None])[0]
