@@ -104,7 +104,9 @@
       "id": "T-08",
       "title": "Cap normal worker routing at Tier 2",
       "status": "DONE",
-      "depends_on": ["T-07"],
+      "depends_on": [
+        "T-07"
+      ],
       "prd_version": "v1.6",
       "arch_version": "v1.6",
       "complexity": "MEDIUM",
@@ -115,7 +117,9 @@
       "id": "T-09",
       "title": "Guard the single user-approved Tier 1 launch",
       "status": "DONE",
-      "depends_on": ["T-08"],
+      "depends_on": [
+        "T-08"
+      ],
       "prd_version": "v1.6",
       "arch_version": "v1.6",
       "complexity": "HIGH",
@@ -126,7 +130,9 @@
       "id": "T-10",
       "title": "Resume a blocked batch ticket with recorded Tier 1 approval",
       "status": "DONE",
-      "depends_on": ["T-09"],
+      "depends_on": [
+        "T-09"
+      ],
       "prd_version": "v1.6",
       "arch_version": "v1.6",
       "complexity": "HIGH",
@@ -136,7 +142,7 @@
     {
       "id": "T-11",
       "title": "Add live Orca agent, worktree, and terminal sync in protocol and worker",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": [],
       "prd_version": "v1.7",
       "arch_version": "v1.7",
@@ -148,7 +154,9 @@
       "id": "T-12",
       "title": "Upgrade plugin shell header, live auto-sync, and Board Mission Control",
       "status": "PENDING",
-      "depends_on": ["T-11"],
+      "depends_on": [
+        "T-11"
+      ],
       "prd_version": "v1.7",
       "arch_version": "v1.7",
       "complexity": "MEDIUM",
@@ -159,7 +167,9 @@
       "id": "T-13",
       "title": "Upgrade Inbox Decision Center and extract Analytics Model Ledger tab",
       "status": "PENDING",
-      "depends_on": ["T-12"],
+      "depends_on": [
+        "T-12"
+      ],
       "prd_version": "v1.7",
       "arch_version": "v1.7",
       "complexity": "MEDIUM",
@@ -170,7 +180,9 @@
       "id": "T-14",
       "title": "Upgrade Routing progressive disclosure and Setup/Ops Upgrade & Bisect",
       "status": "PENDING",
-      "depends_on": ["T-13"],
+      "depends_on": [
+        "T-13"
+      ],
       "prd_version": "v1.7",
       "arch_version": "v1.7",
       "complexity": "MEDIUM",

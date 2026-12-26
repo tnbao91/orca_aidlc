@@ -227,3 +227,75 @@ describe('worker async ops jobs, events, commands, and service delegation', () =
     await worker.deactivate()
   })
 })
+
+describe('worker live sync', () => {
+  test('maps agents and project worktrees and falls back when no project matches', async () => {
+    const workspaces = [
+      { ...LOCAL_WS, project: 'app', status: { state: 'working', unread: true, terminalCount: 2, lastActivityAt: null } },
+      { ...LOCAL_WS, id: 'ws-2', name: 'other', project: 'other' },
+      { ...LOCAL_WS, id: 'folder', kind: 'folder', project: 'app' },
+    ]
+    const host = makeHost()
+    host.respond('workspace.list', { workspaces, truncated: false })
+    host.respond('agents.list', { agents: [{ terminalId: 'term', title: 'Lead', agent: 'codex', state: 'working', stateStartedAt: 42, sessionId: 'session', task: { title: 'Build' } }, { terminalId: null, title: null, agent: null, state: 'done', stateStartedAt: 43 }] })
+    const worker = await mountWorker({ default: createActivate(), deactivate }, { host })
+    const result = await worker.request('orca.liveSync')
+    assert.deepEqual(result.agents, [
+      { terminalId: 'term', title: 'Lead', agent: 'codex', state: 'working', stateStartedAt: 42, sessionId: 'session', taskTitle: 'Build' },
+      { terminalId: null, title: null, agent: null, state: 'done', stateStartedAt: 43, sessionId: null, taskTitle: null },
+    ])
+    assert.deepEqual(result.worktrees, [{ workspaceId: 'ws-1', name: 'app', branch: 'main', path: LOCAL_PATH, state: 'working', unread: true, terminalCount: 2 }])
+    assert.ok(!Number.isNaN(Date.parse(result.updatedAt)))
+    assert.deepEqual(host.callsOf('agents.list').at(-1), { workspaceId: 'ws-1' })
+    assert.deepEqual(host.callsOf('workspace.list').at(-1), { includeStatus: true })
+    host.respond('workspace.list', { workspaces: [{ ...LOCAL_WS, project: 'different' }], truncated: false })
+    const fallback = await worker.request('orca.liveSync')
+    assert.equal(fallback.worktrees.length, 1)
+    assert.equal(fallback.worktrees[0].state, null)
+    await worker.deactivate()
+  })
+
+  test('survives independent host failures', async () => {
+    const host = makeHost()
+    const worker = await mountWorker({ default: createActivate(), deactivate }, { host })
+    host.respond('agents.list', () => { throw new Error('agents unavailable') })
+    const noAgents = await worker.request('orca.liveSync')
+    assert.deepEqual(noAgents.agents, [])
+    assert.equal(noAgents.worktrees.length, 1)
+    host.respond('agents.list', { agents: [{ terminalId: null, title: null, agent: null, state: 'done', stateStartedAt: 1 }] })
+    host.respond('workspace.list', () => { throw new Error('workspaces unavailable') })
+    const noWorkspaces = await worker.request('orca.liveSync')
+    assert.equal(noWorkspaces.agents.length, 1)
+    assert.deepEqual(noWorkspaces.worktrees, [])
+    await worker.deactivate()
+  })
+
+  test('focuses terminals and opens workspaces with validation and errors', async () => {
+    const host = makeHost()
+    host.respond('terminal.focus', { focused: true })
+    host.respond('workspace.open', { opened: true })
+    const worker = await mountWorker({ default: createActivate(), deactivate }, { host })
+    assert.deepEqual(await worker.request('orca.focusTerminal', { terminalId: ' ' }), { ok: false, error: 'Terminal ID is required.' })
+    assert.deepEqual(await worker.request('orca.openWorkspace', { workspaceId: '\t' }), { ok: false, error: 'Workspace ID is required.' })
+    assert.equal(host.callsOf('terminal.focus').length, 0)
+    assert.equal(host.callsOf('workspace.open').length, 0)
+    assert.deepEqual(await worker.request('orca.focusTerminal', { terminalId: 't1' }), { ok: true, error: null })
+    assert.deepEqual(await worker.request('orca.openWorkspace', { workspaceId: 'w1' }), { ok: true, error: null })
+    assert.deepEqual(host.callsOf('terminal.focus')[0], { terminalId: 't1' })
+    assert.deepEqual(host.callsOf('workspace.open')[0], { workspaceId: 'w1' })
+    host.respond('terminal.focus', { focused: false })
+    assert.deepEqual(await worker.request('orca.focusTerminal', { terminalId: 't1' }), { ok: false, error: 'Could not focus terminal.' })
+    host.respond('terminal.focus', () => { throw new Error('focus failed') })
+    host.respond('workspace.open', () => { throw new Error('open failed') })
+    assert.match((await worker.request('orca.focusTerminal', { terminalId: 't1' })).error ?? '', /focus failed/)
+    assert.match((await worker.request('orca.openWorkspace', { workspaceId: 'w1' })).error ?? '', /open failed/)
+    await worker.deactivate()
+  })
+
+  test('posts a refresh after agent status changes', async () => {
+    const worker = await mountWorker({ default: createActivate(), deactivate }, { host: makeHost() })
+    await worker.emit('agent.status.changed', { workspaceId: 'ws-1', paneKey: 'p', state: 'working', receivedAt: 1 })
+    assert.ok(worker.posts.some((p) => p.event === 'board.refresh' && (p.payload as { reason: string }).reason === 'agent_status'))
+    await worker.deactivate()
+  })
+})
