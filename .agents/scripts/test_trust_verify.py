@@ -8,6 +8,37 @@ import dispatch
 
 
 class TrustVerification(unittest.TestCase):
+    def test_normal_catalog_excludes_tier_one_and_its_aliases(self):
+        cfg = {"providers": {"openai": True}, "catalog": [
+            {"agent": "astra", "tier": 1, "provider": "openai"},
+            {"agent": "alias", "tier": 2, "provider": "openai"},
+            {"agent": "sol", "tier": 2, "provider": "openai"},
+        ]}
+        astra = {"orca_agent": "codex", "model": "astra"}
+        agents = {"astra": astra, "alias": astra, "sol": {"orca_agent": "codex", "model": "sol"}}
+        with patch.object(dispatch, "load_orca_agents", return_value=agents):
+            self.assertEqual([item["agent"] for item in dispatch.get_available_catalog(cfg, set())], ["sol"])
+        self.assertEqual(dispatch.load_routing()["complexity_map"]["CRITICAL"]["target_tier"], 2)
+
+    def test_escalation_accepts_same_tier_two_and_rejects_tier_one(self):
+        assignment = {"previous_selection": ["sol", "high", 2]}
+        dispatch.enforce_trust_selection(assignment, "opus", "high", 2)
+        with self.assertRaises(SystemExit):
+            dispatch.enforce_trust_selection(assignment, "astra", "high", 1)
+
+    def test_normal_launch_rejects_explicit_tier_one_and_never_falls_back_to_it(self):
+        cfg = dispatch.load_routing()
+        cfg.update(orca_usage=False, catalog=[item for item in cfg["catalog"] if item["agent"] in {"astra", "sol"}])
+        handoff = Path(".agents/handoff_s_abcdef_T-01.md")
+        state = {"spec": "COMPLEXITY: CRITICAL", "base_sha": "base"}
+        with patch.object(dispatch.orca_record, "run") as launch, patch.object(dispatch, "read_usage", return_value={}):
+            with self.assertRaisesRegex(SystemExit, "outside normal Tiers"):
+                dispatch.run_with_fallback(cfg, "implement", handoff, state, "astra", None)
+            cfg["catalog"].pop()
+            with self.assertRaises(SystemExit):
+                dispatch.run_with_fallback(cfg, "implement", handoff, state, None, None)
+            launch.assert_not_called()
+
     def test_two_quality_failures_pause_first_round_and_block_second(self):
         for number, expected in ((1, dispatch.EXIT_ASSIGNMENT_PAUSED), (2, 6)):
             with self.subTest(round=number), tempfile.TemporaryDirectory() as tmp:

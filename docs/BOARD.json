@@ -103,7 +103,7 @@
     {
       "id": "T-08",
       "title": "Cap normal worker routing at Tier 2",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": ["T-07"],
       "prd_version": "v1.6",
       "arch_version": "v1.6",

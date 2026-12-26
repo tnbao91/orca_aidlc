@@ -53,6 +53,7 @@ EXIT_SPEC_NOT_READY = 8
 EXIT_AUTH = 9
 EXIT_ASSIGNMENT_PAUSED = 10
 ASSIGNMENT_FAILURES = 2
+NORMAL_MAX_MODEL_TIER = 2
 CREDENTIAL_HINTS = {
     "openai": "renew the OpenAI API key or run `codex login` again, wherever Orca's codex agent reads it",
     "anthropic": "run `claude` and /login again, or renew the Anthropic API key",
@@ -85,8 +86,11 @@ def has_git_remote() -> bool:
 def get_available_catalog(cfg: dict, excluded_providers: set[str]) -> list[dict]:
     providers_cfg = cfg["providers"]
     agents = load_orca_agents()
+    reserved = tier_one_agents(cfg)
     available = []
     for item in cfg["catalog"]:
+        if item["agent"] in reserved or not NORMAL_MAX_MODEL_TIER <= item["tier"] <= 4:
+            continue
         if not providers_cfg.get(item["provider"], False) or item["provider"] in excluded_providers:
             continue
         entry = agents.get(item["agent"], {})
@@ -221,6 +225,14 @@ def same_model_agents(agent: str) -> set[str]:
     launch = (agents.get(agent, {}).get("orca_agent"), agents.get(agent, {}).get("model"))
     same = {name for name, entry in agents.items() if launch[1] and (entry.get("orca_agent"), entry.get("model")) == launch}
     return same | {agent}
+
+def tier_one_agents(cfg: dict) -> set[str]:
+    return {alias for item in cfg["catalog"] if item["tier"] == 1
+            for alias in same_model_agents(item["agent"])}
+
+def require_normal_agent(cfg: dict, agent: str, tier: int) -> None:
+    if not NORMAL_MAX_MODEL_TIER <= tier <= 4 or agent in tier_one_agents(cfg):
+        sys.exit(f"Agent '{agent}' is outside normal Tiers 2–4. Tier 1 requires user approval after 2+2 failures.")
 
 def last_implementer(state: dict) -> dict:
     """Provider, agent and tier of the last implementer; older state files only have the provider and history."""
@@ -507,10 +519,10 @@ def enforce_trust_selection(assignment: dict, agent: str, effort: str | None, ti
     levels = resolve_launch(agent)[3]
     more_effort = (same_model and effort in levels and previous_effort in levels
                    and levels.index(effort) > levels.index(previous_effort))
-    stronger = not same_model and 0 < tier < previous_tier
-    top_tier_change = not same_model and tier == previous_tier == 1
+    stronger = not same_model and NORMAL_MAX_MODEL_TIER <= tier < previous_tier
+    top_tier_change = not same_model and tier == NORMAL_MAX_MODEL_TIER and previous_tier <= NORMAL_MAX_MODEL_TIER
     if not (more_effort or stronger or top_tier_change):
-        sys.exit("Choose a higher supported effort, a stronger model, or a different model at Tier 1.")
+        sys.exit("Choose a higher supported effort, a stronger model within Tiers 2–4, or a different Tier 2 model.")
 
 def run_trust_assignment(cfg: dict, handoff: Path, state: dict, agent: str | None, effort: str | None) -> None:
     assignment = state["trust_assignment"]
@@ -723,7 +735,7 @@ def run_with_fallback(
         if role == "implement":
             complexity = parse_spec_tag(spec, "COMPLEXITY", "MEDIUM").upper()
             rule = cfg["complexity_map"].get(complexity, cfg["complexity_map"]["MEDIUM"])
-            target_tier = max(1, rule["target_tier"] - failures)
+            target_tier = max(NORMAL_MAX_MODEL_TIER, rule["target_tier"] - failures)
             effort = rule["effort"]
             if failures:
                 effort = "medium" if effort == "low" else "high"
@@ -803,7 +815,7 @@ def run_with_fallback(
         else:
             risk = parse_spec_tag(spec, "RISK", "MEDIUM").upper()
             prev = last_implementer(state)
-            target_tier = 1 if risk == "HIGH" else 2
+            target_tier = NORMAL_MAX_MODEL_TIER
             effort = "high" if risk == "HIGH" else "medium"
 
             self_models = same_model_agents(prev.get("agent", ""))
@@ -837,7 +849,8 @@ def run_with_fallback(
                 "If the spec, the gate or a rule kept you from a better approach, still follow them, and add a `### Proposals` part after the numbered fixes with one `- ` item per idea: what you would change, why, and which rule or spec line stops it. "
             )
 
-        tier = catalog_tier(cfg, agent, chosen["tier"] if chosen else 0)
+        tier = catalog_tier(cfg, agent, 0)
+        require_normal_agent(cfg, agent, tier)
         if assignment is not None:
             enforce_trust_selection(assignment, agent, effort, tier)
         same_provider = bool(prev.get("provider")) and provider == prev.get("provider")
@@ -1415,6 +1428,7 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
             resolved = fit_effort(agent, requested.lower(), levels, bool(effort))
             next_round = {"number": 2, "failures": [], "previous_selection": previous}
             tier = catalog_tier(cfg, agent, 0)
+            require_normal_agent(cfg, agent, tier)
             enforce_trust_selection(next_round, agent, resolved, tier)
             next_round["selection"] = [agent, resolved, tier]
             state["trust_assignment"] = next_round
