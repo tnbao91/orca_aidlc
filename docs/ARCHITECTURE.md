@@ -1,35 +1,31 @@
-# SYSTEM ARCHITECTURE
-- **Version:** `v1.9`
+# Orca AI-DLC architecture
+- **Version:** `v1.10`
 
-## 1. Tech Stack & Approved Dependencies
-- **Language / Framework:** [e.g., TypeScript strict, React / Next.js / Phaser]
-- **Testing & Verification:** [e.g., Vitest, Playwright, ESLint]
-- **Rule:** Do NOT install third-party packages without bumping this document version.
+## 1. Runtime and verification
 
-## 2. Directory & Context-Encoded File Naming
-Encode runtime boundaries directly into file names so both agents and linters enforce architectural isolation:
-- `src/types/`: Pure types, interfaces, and schemas (zero runtime side effects).
-- `src/core/`: Pure business/game logic (100% unit-testable without UI/DOM).
-  - `*.hot.ts`: Performance-critical loop files (zero heap allocations / `new` / object literals inside tick loops).
-- `src/services/`: External I/O, storage, network, and media loaders (`*.server.ts` for backend-only, `*.worker.ts` for background threads).
-- `src/ui/`: Presentation/rendering components (`*.client.tsx`, zero direct DB/server imports or raw business math).
-- `public/assets/`: Media assets added by hand or by a ticket (`images/`, `videos/`, `audio/`).
+The coordinator and gate scripts use Python 3.10+ and the standard library. The sidebar uses strict TypeScript, Orca Components, and a trusted worker for local file and process operations. CI runs Python unit tests for the coordinator and gate scripts, Orca validation and mock-host tests for the plugin, and the applicable preset checks. Review dependency changes against the runtime and verification requirements.
 
-## 3. Code Hygiene, Error Handling & Database Safety
-- **Zero Code Comments (Unless URL):** Code must be self-documenting; comments are banned unless linking an upstream issue/spec URL (`https://...`).
-- **No Unsolicited Markdown:** Never create extra `.md` files outside `docs/PRD.md` and `docs/ARCHITECTURE.md`.
-- **Error Handling & DB Migrations:** Never swallow errors silently; database migrations MUST be reversible (`up` and `down`).
+## 2. Runtime boundaries
+
+- `scheduler.py` and `scheduler_core.py` reserve tickets, manage isolated Git worktrees and publish verified commits. `worker_guard.py` supervises dispatch and worker settlement. `inbox.py` owns the local decision queue.
+- `.agents/scripts/` contains dispatch, handoff and diff validation, the installer, and operator commands. `.agents/presets/` packages project-specific playable and Unity gates.
+- `plugin/panel.tsx` and `plugin/ui/` render the sidebar. `plugin/protocol.ts` defines messages across the panel and worker. `plugin/worker.ts` resolves workspace context and delegates to `plugin/services/` for local I/O.
+
+## 3. Code hygiene and errors
+
+Worker changes follow the URL-only comment rule and file scope in the handoff. Report operational errors and preserve the state needed to recover. The product's operational guide lives in `docs/OPERATIONS.md`.
 
 ## 4. Learned Rules (Steering Memory)
-- [Keep concise and prune obsolete entries. Prefer encoding rules into linter/typechecks rather than growing markdown prose.]
 - When a ticket changes failure handling or recovery behavior, `VERIFY_CMD` must run a regression test for that path.
 
 ## Template scheduler
-Use Python 3.10+ standard library, validated BOARD dependencies and isolated Git worktrees. Preserve dispatch locks and all approvals. Only the coordinator writes batch status. Persist recovery data under Git common dir. Retain context naming and URL comment rules.
+Use validated Board dependencies and isolated Git worktrees. Preserve dispatch locks and all approvals. Only the coordinator writes batch status. Persist recovery data under the Git common directory.
 - For each new CLI or API, specify inputs, outputs, failure states and recovery steps in the handoff before review.
 
 ## Project onboarding
 Filter the source project's PRD, architecture, Board and learned-rule decisions from the installer file list before copying files. This keeps existing target documents out of the template conflict flow. Keep the installer usable from a pipe and the Orca Setup panel. Gather requirements and write the canonical project docs in the Lead session before dispatch.
+
+Use the local routing configuration as the installed-workflow marker. Check for `docs/BOARD.json` independently when loading the Board.
 
 ## Interactive Inbox
 Keep a locked durable queue scoped to Git workspace and branch, bind to a verified local Orca coordinator, validate source items and retain ambiguous deliveries for reconciliation. Use existing trusted plugin request channels, strict TypeScript and standard library Python. Restrict writes to local workspaces. Keep context-encoded filenames and URL-only code comment checks.
@@ -49,6 +45,8 @@ Enforce the normal tier ceiling in dispatch before launch, including direct sele
 
 ## Plugin Control Tower UI/UX & Orca App Sync
 Keep `"ui": "components"` targeting Orca Components Catalog v4 (`Box`, `Callout`, `KeyValue`, `Separator`, `Skeleton`, `CodeView`, `Markdown`, `Toolbar`, `IconButton`, `Textarea`, `RadioGroup`, `Field`, `Progress`, sortable `Table`) and Host API 1.10 (`agents.list`, `workspace.list`, `terminal.focus`, `workspace.open`, `files.saveAs`). All new host calls must degrade gracefully when unsupported or when a call fails, without breaking offline/mock tests. Keep `LedgerTab` isolated in `plugin/ui/ledger-tab.tsx` and remove dead inline ledger code from `plugin/ui/board-tab.tsx`. Preserve all existing Interactive Inbox payload contracts, legacy summary fallbacks, URL-only comment hygiene, and zero warnings/errors in `orca plugin check .` and `orca plugin test .`.
+
+On Routing load, associate the draft with the current workspace and branch. The worker validates the expected workspace identity against the focused local workspace before saving. Ignore late load and save responses after a workspace change.
 
 ## Reviewed Assertion Replacements
 In `.agents/scripts/check_slop.py`, parse `## Reviewed Assertion Replacements` exclusively from the frozen `spec_text` (never from worker-appended sections). Match entries strictly by file path and exact stripped baseline assertion line with 1-to-1 multiset consumption, and verify the test file adds at least as many assertion lines as were replaced. Keep the default `[TEST TAMPERING]` rejection for all other removed assertions.

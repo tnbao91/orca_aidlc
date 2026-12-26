@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.9",
-  "arch_version": "v1.9",
+  "prd_version": "v1.10",
+  "arch_version": "v1.10",
   "tickets": [
     {
       "id": "T-01",
@@ -211,6 +211,43 @@
       "complexity": "LOW",
       "risk": "MEDIUM",
       "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-17",
+      "title": "Bind Routing drafts and saves to their workspace",
+      "status": "PENDING",
+      "depends_on": [],
+      "prd_version": "v1.10",
+      "arch_version": "v1.10",
+      "complexity": "HIGH",
+      "risk": "HIGH",
+      "visual_review": "REQUIRED"
+    },
+    {
+      "id": "T-18",
+      "title": "Recognize installed workflows before the project Board exists",
+      "status": "PENDING",
+      "depends_on": [
+        "T-17"
+      ],
+      "prd_version": "v1.10",
+      "arch_version": "v1.10",
+      "complexity": "MEDIUM",
+      "risk": "MEDIUM",
+      "visual_review": "REQUIRED"
+    },
+    {
+      "id": "T-19",
+      "title": "Consolidate Model Ledger details and remove obsolete Usage",
+      "status": "PENDING",
+      "depends_on": [
+        "T-17"
+      ],
+      "prd_version": "v1.10",
+      "arch_version": "v1.10",
+      "complexity": "MEDIUM",
+      "risk": "LOW",
+      "visual_review": "REQUIRED"
     }
   ],
   "followups": [

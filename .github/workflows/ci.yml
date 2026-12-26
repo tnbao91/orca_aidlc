@@ -59,6 +59,10 @@ jobs:
             python3 "$t" || exit 1
           done
 
+      - name: Scheduler, worker guard, and Inbox tests
+        if: hashFiles('test_scheduler.py', 'test_worker_guard.py', 'test_inbox.py') != ''
+        run: python3 -m unittest test_scheduler test_worker_guard test_inbox
+
       - name: Setup Node.js (if package.json exists)
         if: hashFiles('package.json') != ''
         uses: actions/setup-node@v4
@@ -92,6 +96,30 @@ jobs:
           ruff check . --extend-exclude .agents
           bash .github/scripts/py-typecheck.sh
           pytest || [ $? -eq 5 ]
+
+      - name: Set up Node.js for Orca plugin checks
+        if: hashFiles('orca-plugin.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install the pinned Orca CLI
+        if: hashFiles('orca-plugin.json') != ''
+        run: |
+          package="$RUNNER_TEMP/orca-ide_1.4.322_amd64.deb"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/stablyai/orca/releases/download/v1.4.322/orca-ide_1.4.322_amd64.deb \
+            --output "$package"
+          echo "a2698da5ac00bf70bcb21aeffea724e0deffc3a036b6e9ca2aa0f3b4621f6028  $package" | sha256sum --check
+          sudo apt-get update
+          sudo apt-get install -y "$package"
+
+      - name: Validate and test the Orca plugin
+        if: hashFiles('orca-plugin.json') != ''
+        run: |
+          orca-ide plugin validate . --json
+          orca-ide plugin check . --json
+          orca-ide plugin test . --json
 
   playable-preset:
     needs: changes
