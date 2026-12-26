@@ -1071,7 +1071,7 @@ def run_with_fallback(
                           "proposals.py --decide <id> --decision accepted|rejected.")
         if role == "implement":
             if assignment is not None and verdict == "IMPLEMENTATION FAILED":
-                ledger_outcome("implementation_failed")
+                ledger_outcome("gate_failed")
                 record_failure(handoff_path, state, "implementation", 3)
             if assignment is not None:
                 candidate_tree = worktree_fingerprint()
