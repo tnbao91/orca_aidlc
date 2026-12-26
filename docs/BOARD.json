@@ -125,7 +125,7 @@
     {
       "id": "T-10",
       "title": "Resume a blocked batch ticket with recorded Tier 1 approval",
-      "status": "PENDING",
+      "status": "DONE",
       "depends_on": ["T-09"],
       "prd_version": "v1.6",
       "arch_version": "v1.6",

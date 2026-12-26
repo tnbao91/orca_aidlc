@@ -214,7 +214,7 @@ elif command[:2] == ["orchestration", "worker-start"]:
         config = json.loads((env / "settings.json").read_text())[ticket]
         with (env / "events").open("a") as logfile:
             logfile.write(f"assignment {ticket} {count} {effort} {'reuse' if reuse else 'fresh'}\\n")
-        if count == 1 and config.get("start_quota"):
+        if (count == 1 and config.get("start_quota")) or (count == 5 and config.get("tier_one_quota")):
             reply(dict(dispatchId=worker, state="failed", terminal=handle, failureKind="usageLimitReached"))
             sys.exit(1)
         if count == 3 and config.get("latch"):
@@ -451,6 +451,38 @@ class BatchTest(unittest.TestCase):
                           "assignment T-01 3 xhigh fresh", "assignment T-01 4 xhigh reuse"])
         handoff = self.journal / "worktrees" / first / ".agents" / f"handoff_{self.session}_{first}.md"
         self.assertEqual(handoff.read_text().count("## ASSIGNMENT FAILURE REPORT"), 2)
+
+    def test_user_approved_tier_one_runs_once_after_both_assignments(self):
+        self.run_tier_one_scenario(4)
+
+    def test_user_approved_tier_one_failure_stays_blocked(self):
+        self.run_tier_one_scenario(5)
+
+    def test_user_approved_tier_one_quota_failure_has_no_fallback(self):
+        self.run_tier_one_scenario(4, tier_one_quota=True)
+
+    def run_tier_one_scenario(self, failures, tier_one_quota=False):
+        self.use_trust()
+        routing = self.root / ".agents/routing.json"
+        settings = json.loads(routing.read_text())
+        settings["catalog"].append({"agent": "astra", "provider": "openai", "tier": 1})
+        routing.write_text(json.dumps(settings))
+        ticket = self.add_ticket(1, "file.txt", trust=True, failures=failures, tier_one_quota=tier_one_quota)
+        self.commit()
+        approval = ("--resume", "--approve-tier-one", ticket, "--agent", "astra", "--approval-ref", "user-msg-1")
+        self.assertIn("No checkpoint", self.schedule(*approval, code=1))
+        self.assertIn("exit 10", self.schedule(code=1))
+        self.assertIn("not awaiting", self.schedule(*approval, code=1))
+        self.assertIn("exit 6", self.schedule("--resume", "--next-assignment", ticket, "--effort", "xhigh", code=1))
+        passed = failures == 4 and not tier_one_quota
+        if passed:
+            self.schedule(*approval)
+        else:
+            self.assertIn("exit 6", self.schedule(*approval, code=1))
+        self.assertEqual(self.statuses()[ticket], "DONE" if passed else "PENDING")
+        self.assertEqual(self.events().count("assignment T-01 5 xhigh fresh"), 1)
+        self.assertIn("not awaiting", self.schedule(*approval, code=1))
+        self.assertEqual(len([event for event in self.events() if event.startswith("assignment ")]), 5)
 
     def test_second_assignment_recovers_original_receipt_after_coordinator_restart(self):
         self.use_trust()
