@@ -49,6 +49,8 @@ QUOTA_TOKENS = ("quota", "rate limit", "rate_limit", "usage limit", "429", "capa
 EXIT_STATE_TAMPER = 7
 EXIT_SPEC_NOT_READY = 8
 EXIT_AUTH = 9
+EXIT_ASSIGNMENT_PAUSED = 10
+ASSIGNMENT_FAILURES = 2
 CREDENTIAL_HINTS = {
     "openai": "renew the OpenAI API key or run `codex login` again, wherever Orca's codex agent reads it",
     "anthropic": "run `claude` and /login again, or renew the Anthropic API key",
@@ -308,6 +310,24 @@ def record_failure(handoff_path: Path, state: dict, reason: str, ok_code: int, i
     state["failures"] = state.get("failures", 0) + 1
     record_findings(state, reason, items or [])
     state["history"].append({"event": "failure", "reason": reason, "failures": state["failures"], "at": now_iso()})
+    assignment = state.get("trust_assignment")
+    if assignment is not None:
+        assignment["failures"].append(reason)
+        if len(assignment["failures"]) == ASSIGNMENT_FAILURES:
+            first = assignment["number"] == 1
+            state["status"] = "ASSIGNMENT_PAUSED" if first else "BLOCKED"
+            agent, effort, _ = assignment["selection"]
+            reasons = ", ".join(assignment["failures"])
+            append_to_handoff(handoff_path,
+                              f"\n## ASSIGNMENT FAILURE REPORT\nAssignment {assignment['number']} used {agent} "
+                              f"at effort {effort}. Both attempts failed ({reasons}). See the implementation "
+                              "reports and verification feedback above. The worktree is retained.\n")
+            save_state(handoff_path, state)
+            print(f"[Dispatch] {state['status']}: read the two attempt reports and feedback in {handoff_path}.",
+                  file=sys.stderr)
+            sys.exit(EXIT_ASSIGNMENT_PAUSED if first else 6)
+        save_state(handoff_path, state)
+        sys.exit(ok_code)
     if state["failures"] >= MAX_FAILURES:
         state["status"] = "BLOCKED"
         save_state(handoff_path, state)
@@ -470,6 +490,55 @@ def stop_worker(dispatch_id: str) -> bool:
         return False
     return res.returncode == 0
 
+def settle_trust_worker(dispatch_id: str, keep: bool) -> str:
+    print("ERROR: Trust but Verify requires worker_guard.py to confirm worker ownership and settlement.", file=sys.stderr)
+    sys.exit(1)
+
+UNGUARDED_SETTLEMENT = settle_trust_worker
+
+def enforce_trust_selection(assignment: dict, agent: str, effort: str | None, tier: int) -> None:
+    previous = assignment.get("previous_selection")
+    if previous is None:
+        return
+    previous_agent, previous_effort, previous_tier = previous
+    same_model = agent in same_model_agents(previous_agent)
+    levels = resolve_launch(agent)[3]
+    more_effort = (same_model and effort in levels and previous_effort in levels
+                   and levels.index(effort) > levels.index(previous_effort))
+    stronger = not same_model and 0 < tier < previous_tier
+    top_tier_change = not same_model and tier == previous_tier == 1
+    if not (more_effort or stronger or top_tier_change):
+        sys.exit("Choose a higher supported effort, a stronger model, or a different model at Tier 1.")
+
+def run_trust_assignment(cfg: dict, handoff: Path, state: dict, agent: str | None, effort: str | None) -> None:
+    assignment = state["trust_assignment"]
+    terminal = ""
+    while True:
+        try:
+            run_with_fallback(cfg, "implement", handoff, state, agent, effort, resume_terminal=terminal)
+        except SystemExit as exc:
+            if exc.code == 3:
+                terminal = assignment.pop("terminal")
+                close_entry(exit_code=3)
+                continue
+            if exc.code == EXIT_STATE_TAMPER:
+                raise
+            if assignment.get("terminal"):
+                close_trust_session(handoff, state)
+            raise
+        close_trust_session(handoff, state)
+        return
+
+def close_trust_session(handoff: Path, state: dict) -> None:
+    assignment = state["trust_assignment"]
+    expected = state_digest(handoff)
+    settle_trust_worker(assignment["session"], keep=False)
+    if state_digest(handoff) != expected:
+        state_tamper_exit("The dispatcher state changed while releasing the worker.")
+    assignment.pop("session", None)
+    assignment.pop("terminal", None)
+    save_state(handoff, state)
+
 def wait_for_worker(
     handoff_path: Path, heading: str, before: int, dispatch_id: str, timeout_s: float, poll_s: float,
     watch: worker_health.WorkerWatch | None = None,
@@ -563,11 +632,15 @@ def run_with_fallback(
     override_agent: str | None,
     override_effort: str | None,
     lint_warnings: list[str] | None = None,
+    resume_terminal: str = "",
 ):
     lint_warnings = lint_warnings or []
     spec = state["spec"]
     base_sha = state["base_sha"]
     failures = state.get("failures", 0)
+    assignment = state.get("trust_assignment")
+    if assignment and assignment.get("selection"):
+        override_agent, override_effort = assignment["selection"][:2]
     excluded_providers: set[str] = set()
     groups = provider_groups(cfg)
     cooldown_minutes = float(cfg.get("quota_cooldown_minutes", 60))
@@ -666,6 +739,17 @@ def run_with_fallback(
                 "If the spec, the gate or a rule kept you from a better approach, still follow them, and add a `### Proposals` part to your report with one `- ` item per idea: what you would change, why, and which rule or spec line stops it. "
                 f"If you cannot finish, still append {heading} saying why."
             )
+            if assignment is not None:
+                task_prompt = (
+                    f"Read {handoff_path} and docs/ARCHITECTURE.md. Implement within Allowed Files. "
+                    "If retry feedback exists after your previous report, resolve it. Reread the current diff against "
+                    "each acceptance criterion and run the relevant tests. Run the Playwright evidence command if "
+                    "VISUAL_REVIEW is REQUIRED. Finish all edits and then append ## IMPLEMENTATION REPORT with "
+                    "either IMPLEMENTATION COMPLETE or IMPLEMENTATION FAILED as the first nonblank line. Include "
+                    "checks run, acceptance coverage, any remaining gaps and the state of the diff. Use ### Proposals "
+                    "for optional spec or rule changes. Only append to the handoff and never append a spec tag. End "
+                    "your turn immediately after writing the report. Dispatch runs the full deterministic gate."
+                )
         elif role == "review":
             prev = planned_implementer(cfg, spec, candidates, groups, usage, pick)
             review_cfg = spec_review_config(cfg)
@@ -740,6 +824,8 @@ def run_with_fallback(
             )
 
         tier = catalog_tier(cfg, agent, chosen["tier"] if chosen else 0)
+        if assignment is not None:
+            enforce_trust_selection(assignment, agent, effort, tier)
         same_provider = bool(prev.get("provider")) and provider == prev.get("provider")
         same_model = bool(prev.get("agent")) and agent in same_model_agents(prev["agent"])
         if same_model:
@@ -766,9 +852,11 @@ def run_with_fallback(
             "orca", "orchestration", "worker-start",
             "--spec", task_prompt,
             "--task-title", f"{role} {ticket}",
-            "--worktree", "current",
-            "--agent", orca_agent, "--model", model,
-            *(["--effort", effort] if effort else []),
+            *(["--terminal", resume_terminal] if resume_terminal else [
+                "--worktree", "current", "--agent", orca_agent, "--model", model,
+                *(["--effort", effort] if effort else []),
+            ]),
+            *(["--keep-open"] if assignment is not None else []),
             "--json",
         ]
 
@@ -792,6 +880,9 @@ def run_with_fallback(
         if warning:
             entry.set(signin_warning=warning)
         report_len = len(report.read_text("utf-8")) if report.exists() else 0
+        if assignment is not None:
+            assignment["start_pending"] = True
+            save_state(handoff_path, state)
         try:
             start_res = orca_record.run(cmd)
         except OSError as err:
@@ -800,6 +891,9 @@ def run_with_fallback(
             sys.exit(1)
 
         if start_res.returncode != 0:
+            if assignment is not None:
+                assignment.pop("start_pending", None)
+                save_state(handoff_path, state)
             combined = f"{start_res.stdout}\n{start_res.stderr}"
             bad_key = worker_health.auth_error(worker_health.output_text(start_res.stdout) + "\n" + start_res.stderr, 60)
             if bad_key:
@@ -833,6 +927,12 @@ def run_with_fallback(
         state_before = state_digest(handoff_path)
 
         dispatch_id = dispatch_id_from(start_res.stdout)
+        if assignment is not None:
+            assignment["selection"] = [agent, effort, tier]
+            assignment.pop("start_pending", None)
+            assignment["session"] = dispatch_id
+            save_state(handoff_path, state)
+            state_before = state_digest(handoff_path)
         orca_record.current().derived(dispatch_id=dispatch_id)
         entry.set(dispatch=dispatch_id)
         _last_raw.update(read="", show="", escalation="")
@@ -906,6 +1006,16 @@ def run_with_fallback(
             ledger_outcome("edited_files")
             sys.exit(4)
 
+        if assignment is not None:
+            assignment["terminal"] = settle_trust_worker(dispatch_id, keep=True)
+            if state_digest(handoff_path) != state_before:
+                state_tamper_exit("The dispatcher state changed before the worker settled.")
+            implementation_report = report.read_text("utf-8").rsplit(heading, 1)[-1].strip().splitlines()
+            verdict = implementation_report[0].strip() if implementation_report else ""
+            if verdict not in {"IMPLEMENTATION COMPLETE", "IMPLEMENTATION FAILED"}:
+                ledger_outcome("no_report")
+                sys.exit("ERROR: The worker report is missing the implementation outcome.")
+
         if role != "review":
             found = proposals.extract(handoff_path.read_text("utf-8"), heading)
             if found:
@@ -923,6 +1033,9 @@ def run_with_fallback(
                     print(f"[Proposal] Ids {', '.join(ids)}: show them to the user before DONE, then record each answer with "
                           "proposals.py --decide <id> --decision accepted|rejected.")
         if role == "implement":
+            if assignment is not None and verdict == "IMPLEMENTATION FAILED":
+                ledger_outcome("implementation_failed")
+                record_failure(handoff_path, state, "implementation", 3)
             passed, gate_err = run_gate(handoff_path)
             if not passed:
                 print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
@@ -1185,7 +1298,9 @@ def acquire_worktree_lock(handoff_path: Path, role: str, max_age_s: float) -> No
 
     atexit.register(release)
 
-def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, reset: bool, skip_review: bool = False) -> dict:
+def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, reset: bool, skip_review: bool = False,
+                  trust_verify: bool = False, next_assignment: bool = False, agent: str | None = None,
+                  effort: str | None = None) -> dict:
     if not handoff_path.exists():
         print(f"ERROR: Handoff '{handoff_path}' not found.", file=sys.stderr)
         sys.exit(1)
@@ -1194,6 +1309,17 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         state = load_state(handoff_path)
     except StateTamper as err:
         state_tamper_exit(str(err))
+    if state is not None and trust_verify != ("trust_assignment" in state):
+        sys.exit("Resume this ticket using the workflow that created its frozen state.")
+    if next_assignment and (state is None or state.get("status") != "ASSIGNMENT_PAUSED"):
+        sys.exit("A second assignment requires two counted failures and a paused first assignment.")
+    if trust_verify and (state is None or refresh_spec):
+        blocking, warnings = spec_lint.lint(text)
+        for warning in warnings:
+            print(f"[Dispatch] Spec warning: {warning}", file=sys.stderr)
+        if blocking:
+            print("[Dispatch] Handoff validation failed:\n  " + "\n  ".join(blocking), file=sys.stderr)
+            sys.exit(EXIT_SPEC_NOT_READY)
     if state is None:
         if role != "implement":
             print("ERROR: No dispatcher state for this ticket. Run the implement role first.", file=sys.stderr)
@@ -1210,19 +1336,40 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         if not verify_commands(text):
             print("ERROR: The handoff has no `VERIFY_CMD: <command>` line, so dispatch cannot verify the work.", file=sys.stderr)
             sys.exit(1)
-        reviewed = check_review(cfg, handoff_path, text, skip_review)
+        reviewed = None if trust_verify else check_review(cfg, handoff_path, text, skip_review)
         head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
         if head.returncode != 0:
             print("ERROR: Cannot read HEAD. The repo needs at least one commit before dispatch.", file=sys.stderr)
             sys.exit(1)
         state = {"ticket": ticket_id(handoff_path), "base_sha": head.stdout.strip(), "spec": text, "tags": spec_tags(text),
                  "failures": 0, "status": "ACTIVE", "last_impl_provider": "", "last_impl_agent": "", "last_impl_tier": 0, "history": [{"event": "created", "at": now_iso()}] + ([reviewed] if reviewed else [])}
+        if trust_verify:
+            state["trust_assignment"] = {"number": 1, "failures": []}
         print(f"[Dispatch] Froze the spec and BASE_SHA {state['base_sha'][:12]} in {state_path(handoff_path)}")
         if not has_git_remote():
             print("[Dispatch] WARNING: This repository has no git remote, so the batch PR cannot be opened at release. "
                   "Tell the user now and ask for the repository URL (or offer `gh repo create`).", file=sys.stderr)
+    if trust_verify:
+        assignment = state["trust_assignment"]
+        if assignment.get("session") or assignment.get("start_pending"):
+            sys.exit(f"Unresolved worker start or session {assignment.get('session', '')}. "
+                     "Inspect the retained worktree and Orca before retrying.")
+        if next_assignment:
+            previous = assignment["selection"]
+            agent = agent or previous[0]
+            _, _, _, levels = resolve_launch(agent)
+            requested = effort or parse_spec_tag(state["spec"], "IMPLEMENT_EFFORT", "") or "high"
+            resolved = fit_effort(agent, requested.lower(), levels, bool(effort))
+            next_round = {"number": 2, "failures": [], "previous_selection": previous}
+            tier = catalog_tier(cfg, agent, 0)
+            enforce_trust_selection(next_round, agent, resolved, tier)
+            next_round["selection"] = [agent, resolved, tier]
+            state["trust_assignment"] = next_round
+            state["status"] = "ACTIVE"
+        elif state.get("status") == "ASSIGNMENT_PAUSED":
+            sys.exit(EXIT_ASSIGNMENT_PAUSED)
     if refresh_spec:
-        reviewed = check_review(cfg, handoff_path, text, skip_review)
+        reviewed = None if trust_verify else check_review(cfg, handoff_path, text, skip_review)
         if reviewed:
             state["history"].append(reviewed)
         state["spec"] = text
@@ -1250,6 +1397,8 @@ def main():
     parser.add_argument("--reset", action="store_true", help="Lead only: clear the failure count and BLOCKED status")
     parser.add_argument("--cleanup", action="store_true", help="Lead only: delete the ticket's state file once it is DONE")
     parser.add_argument("--skip-review", action="store_true", help="Lead only, when the user says so: freeze the spec without a passed spec review")
+    parser.add_argument("--trust-verify", action="store_true", help="Run deterministic verification with two attempts per agent assignment")
+    parser.add_argument("--next-assignment", action="store_true", help="Lead only: open the second assignment with an explicit model or effort")
     parser.add_argument("--clear-cooldown", metavar="PROVIDER", help="after the user fixed a key or a limit reset: let routing use this provider again")
     parser.add_argument("--no-record", action="store_true", help="do not record this run's orca calls (routing.json record_runs turns it off for good)")
     args = parser.parse_args()
@@ -1281,6 +1430,12 @@ def main():
         return
     if not args.role:
         parser.error("--role is required unless --cleanup is given")
+    if args.trust_verify and (args.role != "implement" or args.reset or args.skip_review):
+        parser.error("--trust-verify uses the implement role and manages its own review and failure limits")
+    if args.next_assignment and (not args.trust_verify or not (args.agent or args.effort)):
+        parser.error("--next-assignment requires --trust-verify and --agent or --effort")
+    if args.trust_verify and settle_trust_worker is UNGUARDED_SETTLEMENT:
+        parser.error("--trust-verify requires worker_guard.py")
 
     cfg = load_routing()
     max_age_s = (routing_minutes(cfg, "worker_timeout_minutes", 60) * 2 + routing_minutes(cfg, "verify_timeout_minutes", 20) + 30) * 60
@@ -1295,8 +1450,14 @@ def main():
         if args.role == "review":
             run_review(cfg, handoff_path, args.agent, args.effort)
             return
-        state = prepare_state(cfg, args.role, handoff_path, args.refresh_spec, args.reset, args.skip_review)
-        run_with_fallback(cfg, args.role, handoff_path, state, args.agent, args.effort)
+        state = prepare_state(cfg, args.role, handoff_path, args.refresh_spec, args.reset, args.skip_review,
+                              args.trust_verify, args.next_assignment, args.agent, args.effort)
+        if args.trust_verify:
+            assignment = state["trust_assignment"]
+            agent = args.agent or (assignment.get("previous_selection") or [None])[0]
+            run_trust_assignment(cfg, handoff_path, state, agent, args.effort)
+        else:
+            run_with_fallback(cfg, args.role, handoff_path, state, args.agent, args.effort)
     except SystemExit as err:
         code = err.code if isinstance(err.code, int) or err.code is None else 1
         raise

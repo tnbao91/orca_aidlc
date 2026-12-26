@@ -1,6 +1,6 @@
 {
-  "prd_version": "v1.4",
-  "arch_version": "v1.4",
+  "prd_version": "v1.5",
+  "arch_version": "v1.5",
   "tickets": [
     {
       "id": "T-01",
@@ -75,6 +75,28 @@
       "complexity": "MEDIUM",
       "risk": "MEDIUM",
       "visual_review": "REQUIRED"
+    },
+    {
+      "id": "T-06",
+      "title": "Trust but Verify dispatch and assignment state",
+      "status": "DONE",
+      "depends_on": [],
+      "prd_version": "v1.5",
+      "arch_version": "v1.5",
+      "complexity": "HIGH",
+      "risk": "MEDIUM",
+      "visual_review": "NOT_REQUIRED"
+    },
+    {
+      "id": "T-07",
+      "title": "Guarded same-session retry and batch assignment decisions",
+      "status": "PENDING",
+      "depends_on": ["T-06"],
+      "prd_version": "v1.5",
+      "arch_version": "v1.5",
+      "complexity": "HIGH",
+      "risk": "HIGH",
+      "visual_review": "NOT_REQUIRED"
     }
   ],
   "followups": [
