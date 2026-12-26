@@ -17,6 +17,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from aidlc_state import (
     MAX_FAILURES,
+    REPORT_HEADINGS,
     StateTamper,
     clear_cooldown,
     handoff_tamper,
@@ -872,13 +873,14 @@ def run_with_fallback(
             "--json",
         ]
 
-        print(
-            f"[Dispatch] Attempt={attempt + 1} Role={role.upper()} Tier={tier} Failures={failures}/{MAX_FAILURES} "
-            f"-> Agent='{agent}' ({orca_agent}/{model}, effort={effort}) | {handoff_path.name}"
-        )
+        progress = (f"Assignment={assignment['number']} Attempt={len(assignment['failures']) + 1}/{ASSIGNMENT_FAILURES}"
+                    if assignment is not None else f"Attempt={attempt + 1} Failures={failures}/{MAX_FAILURES}")
+        print(f"[Dispatch] {progress} Role={role.upper()} Tier={tier} "
+              f"-> Agent='{agent}' ({orca_agent}/{model}, effort={effort}) | {handoff_path.name}")
         entry = model_ledger.Entry(
             ticket=state["ticket"], role=role, agent=agent, orca_agent=orca_agent, model=model, provider=provider,
-            tier=tier, effort=effort or "", attempt=attempt + 1, failures=failures,
+            tier=tier, effort=effort or "", attempt=failures + 1 if assignment is not None else attempt + 1,
+            failures=failures,
         )
         entry.set(recording=orca_record.current().path.name if orca_record.current().active else "")
         if role == "audit":
@@ -1068,6 +1070,9 @@ def run_with_fallback(
             if assignment is not None and verdict == "IMPLEMENTATION FAILED":
                 ledger_outcome("implementation_failed")
                 record_failure(handoff_path, state, "implementation", 3)
+            if assignment is not None:
+                candidate_tree = worktree_fingerprint()
+                verification_state = state_digest(handoff_path)
             passed, gate_err = run_gate(handoff_path)
             if not passed:
                 print("[Dispatch] Worker finished but the hard gate FAILED when re-run by dispatch.", file=sys.stderr)
@@ -1075,6 +1080,11 @@ def run_with_fallback(
                 ledger_outcome("gate_failed")
                 record_failure(handoff_path, state, "gate", 3, findings.gate_findings(gate_err))
             verified, verify_err = run_verification(spec, verify_timeout_s)
+            if assignment is not None:
+                if state_digest(handoff_path) != verification_state:
+                    state_tamper_exit("The dispatcher state changed during deterministic verification.")
+                if worktree_fingerprint() != candidate_tree:
+                    sys.exit("Verification changed the implementation diff. Review the retained worktree before retrying.")
             if not verified:
                 print("[Dispatch] The gate passed but the Verification Command FAILED when run by dispatch.", file=sys.stderr)
                 append_to_handoff(handoff_path, f"\n## VERIFY FEEDBACK (failed attempt {failures + 1})\n```\n{verify_err.strip()}\n```\n")
@@ -1345,6 +1355,12 @@ def prepare_state(cfg: dict, role: str, handoff_path: Path, refresh_spec: bool, 
         sys.exit("Resume this ticket using the workflow that created its frozen state.")
     if next_assignment and (state is None or state.get("status") != "ASSIGNMENT_PAUSED"):
         sys.exit("A second assignment requires two counted failures and a paused first assignment.")
+    if trust_verify:
+        report = REPORT_HEADINGS.search(text)
+        if report is not None:
+            if state is None:
+                sys.exit("A new handoff cannot contain earlier worker reports.")
+            text = text[:report.start()]
     if trust_verify and (state is None or refresh_spec):
         blocking, warnings = spec_lint.lint(text)
         for warning in warnings:
